@@ -23574,8 +23574,9 @@ def _stc_axis_legibility():
         fails.append(f"(a) expected the 6 stretched charts, found {stretched}")
     # …and the flat rule, which is what actually closes the accumulator hole
     # SH-140 — the road course's control numbers are the one exception: that SVG has no viewBox,
-    # so it is drawn 1:1 in pixels and nothing stretches its glyphs
-    for m in S.re.finditer(r'<text(?![^>]*class="rc-num")[\s>]', live_js):
+    # so it is drawn 1:1 in pixels and nothing stretches its glyphs. SH-141 — the course map's labels
+    # (cm-*) likewise: it is redrawn at its host's pixel width with a viewBox of that same size
+    for m in S.re.finditer(r'<text(?![^>]*class="(?:rc-num|cm-[a-z -]+)")[\s>]', live_js):
         fails.append(f"(a) app.js line {live_js.count(chr(10), 0, m.start()) + 1} builds an SVG <text>: "
                      f"every chart here stretches, so its glyphs would be squeezed with the trace")
     for needle, why in (("function axisLayer(", "the HTML label-layer builder"),

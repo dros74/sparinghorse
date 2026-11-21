@@ -823,6 +823,51 @@ async function runFull() {
       under: o ? o.nextElementSibling === h : false } : null; });
   ok(`the course strip draws today, its controls and a finish under the objective card (${JSON.stringify(cs)})`,
      cs && cs.starts === 1 && cs.fins >= 1 && cs.legs === cs.ctrls + cs.fins && cs.under);
+  // SH-141 — the laptop layout after the picked mockup: one slim bar, a full-height sidebar, the course
+  // map with the race at its finish and the objective line under it, Today and This week side by
+  // side, then this week's limits in full; a phone hides the laptop-only pieces
+  await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(200);
+  const lay = await page.evaluate(() => {
+    const r = s => { const e = document.querySelector(s); return e ? e.getBoundingClientRect() : null; };
+    const hd = r('main.wrap > header'), rail = r('nav.rail'), map = document.querySelector('#coursemap svg');
+    const rd = r('#sec-readiness'), wk = r('#sec-week'), lim = r('#sec-limits');
+    const fin = [...document.querySelectorAll('#coursemap .cm-lbl')].map(t => t.textContent).join('|');
+    const L = document.querySelector('#fvlimits .limits');
+    return { hdH: hd && Math.round(hd.height), hdPos: getComputedStyle(document.querySelector('main.wrap > header')).position,
+      theme: !!document.querySelector('main.wrap > header #themeBtn'),
+      railTop: rail && Math.round(rail.top), railFull: rail && Math.round(rail.bottom) === window.innerHeight,
+      mapW: map ? +map.getAttribute('width') : 0, hostW: Math.round(document.querySelector('#coursemap').clientWidth),
+      mapH: map ? +map.getAttribute('height') : 0, starts: document.querySelectorAll('#coursemap .cm-mark').length,
+      fin, oname: document.querySelector('#objbar .oname')?.textContent || '',
+      objUnder: document.querySelector('#coursemap').nextElementSibling === document.querySelector('#objbar'),
+      side: !!(rd && wk && Math.abs(rd.top - wk.top) < 2 && rd.right <= wk.left),
+      limBelow: !!(lim && rd && wk && lim.top >= Math.max(rd.bottom, wk.bottom) - 1),
+      days: document.querySelectorAll('#thisweek .twd').length, today: document.querySelectorAll('#thisweek .twd.today').length,
+      hold: (document.querySelector('#thisweek .twhold')?.textContent || ''),
+      rows: L ? L.querySelectorAll('.limhd').length : 0, toggle: !!(L && L.querySelector('.limall')),
+      paneRows: document.querySelectorAll('#plan .weekpane .limits .limhd').length };
+  });
+  ok(`SH-141 — one slim sticky bar carries the theme control (${lay.hdH}px, ${lay.hdPos}, theme ${lay.theme})`, lay.hdH <= 60 && lay.hdPos === 'sticky' && lay.theme);
+  ok(`SH-141 — the section list is a full-height sidebar (top ${lay.railTop}, full ${lay.railFull})`, lay.railTop === 0 && lay.railFull);
+  ok(`SH-141 — the course map is drawn 1:1 at its host's width (${lay.mapW} of ${lay.hostW}px, ${lay.mapH}px tall)`, lay.mapW > 600 && lay.mapW === lay.hostW && lay.mapH === 150);
+  ok(`SH-141 — the map labels the race the objective line names at its finish ("${lay.fin}" / "${lay.oname}")`, !!lay.oname && lay.fin.includes(lay.oname));
+  ok('SH-141 — the objective line (countdown, verdict) sits under the map', lay.objUnder);
+  ok('SH-141 — Today and This week sit side by side, the limits table under both', lay.side && lay.limBelow);
+  ok(`SH-141 — This week shows seven days, today outlined, and the line that holds the week (${lay.days} days, "${lay.hold.slice(0, 60)}")`,
+     lay.days === 7 && lay.today === 1 && /held by|No limit binds/.test(lay.hold));
+  ok(`SH-141 — the first screen lists every limit of the week, no toggle (${lay.rows} rows)`, lay.rows >= 2 && !lay.toggle);
+  await page.locator('#fvlimits .limhd').nth(1).click(); await page.waitForTimeout(150);
+  ok('SH-141 — a first-screen limit row opens its sentence and source under it',
+     await page.evaluate(() => { const b = document.querySelectorAll('#fvlimits .limhd')[1]; const src = b.closest('.limrow').querySelector('.limsrc');
+       return b.getAttribute('aria-expanded') === 'true' && !src.hidden && src.textContent.length > 40; }));
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(300);
+  await page.locator('.mnav-btn[data-goto="today"]').click(); await page.waitForTimeout(300);   // the Today tab, where the strip lives
+  const phLay = await page.evaluate(() => ({ hidden: ['#coursemap', '#sec-week', '#sec-limits'].map(s => getComputedStyle(document.querySelector(s)).display),
+    theme: !!document.querySelector('.topbar #themeBtn'), strip: getComputedStyle(document.querySelector('#coursestrip')).display,
+    stripLen: document.querySelector('#coursestrip').innerHTML.length }));
+  ok(`SH-141 — a phone keeps its order: no map, week column or limits table; the theme back on its own row (${JSON.stringify(phLay)})`,
+     phLay.hidden.every(d => d === 'none') && phLay.theme && phLay.strip !== 'none' && phLay.stripLen > 0);
+  await page.setViewportSize({ width: 1280, height: 1700 }); await page.waitForTimeout(300);
   ok('a fresh device sees the analytics closed (details, no open by default)',
      await page.evaluate(() => { localStorage.clear(); return [...document.querySelectorAll('details.section')].length; }) >= 8);
   await page.goto(BASE + '/today', { waitUntil: 'networkidle' }); await page.waitForTimeout(800);

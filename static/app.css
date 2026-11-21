@@ -1635,3 +1635,147 @@ ol.wkdays>.sline.sclick{margin:0;padding:10px;border-radius:0}
   .checkin .ckpair select{width:100%;min-width:0}
   .checkin .cinote,.checkin .stop,.checkin #ciBtn{grid-column:1 / -1;min-width:0}
 }
+
+/* ── SH-141 — the laptop console's layout, after the picked Overprint mockup ─────────────────────
+   ≥761 px: one slim sticky bar (name and motto left; the actions and the theme right); ≥1180 px the
+   section list becomes a full-height sidebar. On the console the course map opens the page, the
+   objective reads as one line under it, then Today and This week side by side and this week's limits
+   table across both. A phone (≤760 px) keeps its own order: none of this applies there. */
+.cmap{display:none}
+#sec-week,#sec-limits{display:none}
+@media (min-width:761px){
+  .topbar{display:none}
+  .wrap{max-width:none;margin:0;padding:0 32px 90px}
+  .wrap > header{position:sticky;top:0;z-index:45;height:56px;margin:0 -32px 16px;padding:0 24px;
+    background:var(--bg);border-bottom:1px solid var(--line);gap:14px;flex-wrap:nowrap}
+  .wrap > header .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .wrap > header .eyebrow{display:none}
+  .wrap > header .dotmark{width:22px;height:22px}
+  .wrap > header h1{font-size:18px;font-weight:700;letter-spacing:0;white-space:nowrap}
+  .wrap > header .titlerow{gap:10px;flex-wrap:nowrap}
+  .wrap > header .motto{font-size:12px;white-space:nowrap}
+  .wrap > header .bar{gap:8px}
+  .wrap > header .bar .primary,.wrap > header .bar .ghost{font-size:13px;padding:7px 14px}
+  .wrap > header .topctl,.wrap > header .hublink{position:static;top:auto;left:auto;right:auto}
+  .wrap > header #syncBtn{order:-1}
+  .wrap > header .topctl{order:1}
+  .wrap > header .themebtn{font-family:var(--sans);font-size:13px;padding:7px 14px;min-height:0}
+  .wrap > header .hublink{white-space:nowrap}
+  /* the pages other than the console keep their reading column under the full-width bar */
+  body:not([data-page="dash"]) .wrap > :not(header){max-width:1080px;margin-left:auto;margin-right:auto}
+}
+@media (min-width:761px) and (max-width:1023px){
+  .wrap > header .motto small{display:none}
+}
+@media (min-width:1180px){
+  .wrap:has(> .rail){max-width:none;margin:0;padding-left:232px}
+  .wrap:has(> .rail) > header{margin-left:-232px}
+  .wrap:has(> .rail) > :not(header):not(.rail):not(footer){max-width:1320px}
+  .demobar{position:relative;z-index:46}
+  .rail{position:fixed;left:0;top:0;bottom:0;width:200px;gap:0;overflow-y:auto;z-index:40;
+    padding:calc(72px + var(--demobar-h,0px)) 0 16px;border-right:1px solid var(--line);background:var(--bg)}
+  .rail a{font-size:13px;font-weight:500;color:var(--text);padding:7px 12px 7px 20px;gap:10px;border-radius:0;line-height:1.3}
+  .rail a::before{width:12px;height:12px}
+  .rail a:hover{background:var(--surface2)}
+  .rail a.on{color:var(--accent-ink);font-weight:700}
+  .rail a:focus-visible{outline-offset:-2px}
+}
+
+/* the course map */
+@media (min-width:761px){
+  body[data-page="dash"] .cmap{display:block}
+  body[data-page="dash"] .cstrip{display:none!important}
+}
+.cmap{--cm-rebase:#e8e8e4;--cm-base:#fbe9b0;--cm-build:#f9d77a;--cm-peak:#b6dba2;--cm-taper:#d7ecc9}
+[data-theme="dark"] .cmap{--cm-rebase:#2a2d31;--cm-base:#3b3520;--cm-build:#4d3d17;--cm-peak:#2d4a26;--cm-taper:#1f2c2a}
+.cmap:not(:empty){border:1px solid var(--text);border-radius:4px;overflow:hidden;background:var(--surface)}
+.cm-svg{display:block}
+.cm-svg text{font-family:var(--sans);font-variant-numeric:tabular-nums}
+.cm-contour path{fill:none;stroke:var(--contour);stroke-width:1;opacity:.7}
+.cm-course{fill:none;stroke:var(--accent);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.cm-course.draw{stroke-dasharray:1;stroke-dashoffset:1;animation:cmdraw 1.2s ease-out .1s forwards}
+@keyframes cmdraw{to{stroke-dashoffset:0}}
+@media (prefers-reduced-motion:reduce){.cm-course.draw{animation:none;stroke-dasharray:none;stroke-dashoffset:0}}
+.cm-mark{stroke:var(--accent);stroke-width:3;stroke-linejoin:round}
+.cm-ph{font-size:11px;font-weight:700;letter-spacing:.05em;fill:var(--text)}
+.cm-lbl{font-size:12px;font-weight:700;fill:var(--text);paint-order:stroke;stroke:var(--halo,var(--surface));stroke-width:3px;stroke-linejoin:round}
+.cm-ft{font-weight:600}
+.cm-num{font-size:15px;font-weight:800;fill:var(--accent-ink);paint-order:stroke;stroke:var(--halo,var(--surface));stroke-width:3px;stroke-linejoin:round}
+[data-theme="dark"] .cm-contour path{opacity:1}
+
+/* the objective, one line under the map: the race, its date and weeks out, the countdown, the verdict */
+@media (min-width:761px){
+  body[data-page="dash"] .objbar{border:0;border-radius:0;background:none;padding:8px 2px 0;margin:0;gap:4px 12px;align-items:baseline}
+  body[data-page="dash"] .objbar .objlabel{flex-basis:auto;margin:0;font-size:12px;color:var(--muted)}
+  body[data-page="dash"] .objbar .arace{padding:0 5px;align-self:center;background:none;color:var(--accent-ink);border:1.5px solid var(--accent);font-weight:700}
+  body[data-page="dash"] .objbar .owhen,body[data-page="dash"] .objbar .ocount{color:var(--text)}
+  body[data-page="dash"] .objbar .oname{font-size:14px;font-weight:700}
+}
+
+/* Today | This week, then the limits */
+@media (min-width:761px){
+  body[data-page="dash"] #sec-week,body[data-page="dash"] #sec-limits{display:block}
+  body[data-page="dash"] #sec-limits:has(#fvlimits:empty){display:none}
+  body[data-page="dash"] .fview > .section{margin-top:20px}
+  body[data-page="dash"] .fview .section > h2{font-size:15px;font-weight:700;margin:0 0 10px}
+  body[data-page="dash"] #sec-limits{margin-top:20px}
+  /* the readiness verdict as a pill with its sentence beside it, not the large card */
+  body[data-page="dash"] #readiness{border:0;padding:0;background:none;display:flex;flex-direction:column}
+  body[data-page="dash"] #readiness > .planned{order:-1;margin-top:0}
+  body[data-page="dash"] #readiness > .statuscard{margin-top:12px}
+  body[data-page="dash"] #readiness .statuscard{padding:0;border:0;background:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-left:0;margin-right:0;margin-bottom:0}
+  body[data-page="dash"] #readiness .statuscard.amber,body[data-page="dash"] #readiness .statuscard.red{padding:10px 12px;border:1px solid var(--warn);background:var(--readyamber)}
+  body[data-page="dash"] #readiness .statuscard.red{border-color:var(--danger);background:var(--readyred)}
+  body[data-page="dash"] #readiness .sc-pill{font-size:12px;padding:3px 10px}
+  body[data-page="dash"] #readiness .sc-verdict{font-size:13px;font-weight:600;margin:0;flex:1 1 260px}
+  body[data-page="dash"] #readiness .halt{flex-basis:100%}
+  body[data-page="dash"] #readiness .sc-foot{flex-basis:100%;font-size:12px;margin:2px 0 0;padding:0;border:0;line-height:1.45;display:block}
+  body[data-page="dash"] #readiness .sc-foot > span{margin-right:10px}
+  body[data-page="dash"] #readiness .metric.shero{margin-top:6px}
+  body[data-page="dash"] #readiness .mrow.sfacts{margin-top:6px}
+  /* the check-in as a two-column form: the two selects, then the note, the stop box and Save on rows */
+  body[data-page="dash"] #readiness .checkin{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px 12px;align-items:end;margin-top:12px;padding-top:0;border-top:0}
+  body[data-page="dash"] #readiness .checkin .ckpair:nth-of-type(1){grid-column:1 / 3}
+  body[data-page="dash"] #readiness .checkin .ckpair:nth-of-type(2){grid-column:3 / 5}
+  body[data-page="dash"] #readiness .checkin .ckpair{display:flex;flex-direction:column;align-items:stretch;gap:3px;min-width:0}
+  body[data-page="dash"] #readiness .checkin .ckpair select{width:100%;min-width:0}
+  body[data-page="dash"] #readiness .checkin .cinote{grid-column:1 / -1;min-width:0}
+  body[data-page="dash"] #readiness .checkin .stop{grid-column:1 / 4;justify-self:start;white-space:nowrap;min-width:0}
+  body[data-page="dash"] #readiness .checkin #ciBtn{grid-column:4;justify-self:end;white-space:nowrap}
+}
+@media (min-width:1000px){
+  body[data-page="dash"] .fview{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 40px;align-items:start}
+}
+.twdates{font-size:12px;margin:-4px 0 10px}
+.twdays{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.twd{border:1px solid var(--line);border-radius:4px;min-height:84px;display:flex;flex-direction:column;padding:7px 6px;min-width:0}
+.twd > .twdbtn{font:inherit;color:inherit;text-align:left;background:none;border:0;padding:0;margin:0;cursor:pointer;
+  display:flex;flex-direction:column;flex:1;min-width:0}
+.twd > .twdbtn:hover b{color:var(--accent-ink)}
+.twd > .twdbtn:focus-visible{outline:2px solid var(--focus);outline-offset:4px}
+.twdl{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);white-space:nowrap}
+.twd b{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15;margin-top:2px}
+.twds{margin-top:auto;padding-top:4px;font-size:11px;color:var(--muted);line-height:1.3}
+.twds .smk{display:inline-block;vertical-align:-2px;margin-right:3px}
+.twd.missed b{color:var(--muted)}
+.twd.rest{background:var(--surface2)}
+.twd.rest b{font-size:15px;font-weight:600;color:var(--muted)}
+.twd.today{border:2px solid var(--accent);padding:6px 5px}
+.twd.today .twdl{color:var(--accent-ink)}
+.twtot{margin-top:12px;display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline;font-size:13px}
+.twkm{font-size:16px;font-weight:700}
+.twintent{font-size:13px;margin-top:2px}
+.twshape{margin-top:10px;display:flex;flex-wrap:wrap;gap:4px 20px;font-size:13px;color:var(--muted);align-items:baseline}
+.twshape:empty{display:none}
+.twshape b{color:var(--text);font-size:15px;font-variant-numeric:tabular-nums}
+.twlbl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+.twhold{margin-top:12px;font-size:14px;padding-top:10px;border-top:1px solid var(--line)}
+/* the first screen's limits table: one line a row; a row opens its sentence and source under it */
+#fvlimits .limsent,#fvlimits .limcta{display:none}
+#fvlimits .limsrcrow:has(.limsrc[hidden]){display:none}
+#fvlimits .limtbl caption.limitslbl{font-size:15px;font-weight:700;padding-bottom:8px}
+#fvlimits .limhd:hover .limname{text-decoration:underline}
+.twwhy{font-size:13px;margin-top:3px}
+#fvlimits .limtbl th,#fvlimits .limtbl td{padding:5px 10px;vertical-align:middle}
+#fvlimits .limtbl .limsrcrow td{padding:0}
+#fvlimits .limhd{min-height:22px}

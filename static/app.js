@@ -162,6 +162,7 @@ async function loadShape(){
   if(d.last_sync){ LAST_SYNC = d.last_sync; noteSync(d.last_sync); }
   const s = d.latest;
   HAS_SHAPE = !!s; _frSeen.shape=true; refreshFirstRun();   // first-run: history present?
+  SHAPE_LATEST = s || null; paintShapeFigs();   // SH-141 — the figures under This week
   const tiles = $("#tiles");
   if(!s){ tiles.innerHTML = `<div class="empty">No shape snapshot yet — hit <b>Sync now</b>.</div>`; return; }
   const prog = s.effective_vo2max_progress;
@@ -2124,15 +2125,15 @@ function limitSentence(k, ax, w, L){
 }
 // SH-140 — a limit's source panel sits in the row group under its button
 const limSrc=el=>{ const g=el&&el.closest(".limrow"); return g?g.querySelector(".limsrc"):null; };
-function limitsHtml(L, w){
+function limitsHtml(L, w, every){
   if(!L) return "";
   const order=["chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>L[k]);
   if(!order.length) return "";
   order.sort((a,b)=>(a===L.binding?0:1)-(b===L.binding?0:1));   // the one that held the week first
   // The plan tile already lists every limit as a one-line bar, so the pane opens on the limit that
   // holds the week and keeps the full cards one click away (a tile's limit button opens them).
-  const all=LIMS_ALL||order.length===1, shown=all?order:order.filter(k=>k===L.binding);
-  const toggle=order.length>1?`<button type="button" class="linkbtn limall" aria-expanded="${all}">${all
+  const all=every||LIMS_ALL||order.length===1, shown=all?order:order.filter(k=>k===L.binding);
+  const toggle=(order.length>1&&!every)?`<button type="button" class="linkbtn limall" aria-expanded="${all}">${all
       ?(L.binding?"Show only the limit that holds ↑":"Hide the limits ↑")
       :`${L.binding?"The other":"All"} ${L.binding?order.length-1:order.length} limit${(L.binding?order.length-1:order.length)===1?"":"s"} for this week ↓`}</button>`:"";
   let rows0=1;
@@ -2401,10 +2402,206 @@ function renderCourseStrip(p, today){
   });
   host.innerHTML=`<div class="cs-row" role="list" aria-label="The course from today to the race">${html}</div>`;
 }
+// SH-141 — the laptop's course map (≥761 px): the road from this week to the race as an orienteering
+// map. Each phase is a field tinted by its weeks; contour lines rise with the planned weekly distance;
+// the magenta course runs from a triangle at today through a numbered control at each phase change and
+// tune-up to a double circle at each race, rising with the load too. The last race's name, date and
+// projected finish sit at its finish circle. Drawn at the host's own pixel width, so its type never
+// scales below the 11 px floor; a resize redraws it. The phone keeps the one-line strip instead.
+let CMAP_ARGS=null, CMAP_DRAWN=false, CMAP_W=0;
+function renderCourseMap(p, today){
+  const host=$("#coursemap"); if(!host) return;
+  CMAP_ARGS=(p&&Array.isArray(p.phases))?[p,today]:null;
+  if(!CMAP_ARGS){ host.innerHTML=""; return; }
+  if(!host._ro && window.ResizeObserver){
+    host._ro=new ResizeObserver(()=>{ const w=Math.round(host.clientWidth);
+      if(w&&w!==CMAP_W&&CMAP_ARGS) renderCourseMap(...CMAP_ARGS); });
+    host._ro.observe(host);
+  }
+  const W=Math.round(host.clientWidth); CMAP_W=W;
+  if(W<300){ host.innerHTML=""; return; }   // hidden (phone, Today page): the strip carries the course
+  const H=150, DAY=864e5, day=d=>Date.parse(d+"T00:00:00Z");
+  const nameOf=k=>k==="rebase"?"Re-base":(((p.phases||[]).find(x=>x.key===k)||{}).phase||k);
+  const shortOf=k=>String(nameOf(k)).split(/\s+[—→-]\s+/)[0];
+  const groups=[{key:"rebase",weeks:(p.rebase&&p.rebase.weeks)||[]}]
+    .concat(p.phases.filter(x=>x.key&&x.key!=="rebase").map(x=>({key:x.key,weeks:(p[x.key]&&p[x.key].weeks)||[]})))
+    .map(g=>({key:g.key,weeks:g.weeks.filter(w=>w.start)})).filter(g=>g.weeks.length);
+  const weeks=[]; groups.forEach(g=>g.weeks.forEach(w=>weeks.push({pk:g.key,w})));
+  if(!weeks.length){ host.innerHTML=""; return; }
+  const chain=p.chain||[], o=p.objective;
+  const races=(chain.length>1 ? chain.map(c=>({label:c.label,date:c.date,ft:c.finish_time}))
+    : (o ? [{label:o.label,date:o.date,ft:p.feasibility&&p.feasibility.finish_time}] : []))
+    .filter(r=>r.date&&r.date>=today);
+  // the map runs to the race the objective line names (a chain's next leg, or the leg picked in the
+  // races tile); a later leg stays in the plan below, so a near race never shrinks to the map's edge
+  const vr=viewRaceOf(p, today);
+  const tgt=vr ? races.findIndex(r=>r.date===vr.date&&r.label===vr.label) : -1;
+  if(tgt>=0) races.splice(tgt+1);
+  // the map opens on the week holding today (the road ahead); before the plan starts, on its first week
+  const curW=weeks.find(x=>weekHoldsToday(x.w,today));
+  const t0=day(curW?curW.w.start:(weeks[0].w.start>today?weeks[0].w.start:today));
+  const lastWeekEnd=day(weekEndIso(weeks[weeks.length-1].w.start))+DAY;
+  const tEnd=races.length?day(races[races.length-1].date)+DAY/2:lastWeekEnd;
+  if(!(tEnd>t0)){ host.innerHTML=""; return; }
+  const padL=18, padR=30, X=t=>padL+(t-t0)/(tEnd-t0)*(W-padL-padR);
+  const inSpan=weeks.filter(x=>day(weekEndIso(x.w.start))+DAY>t0 && day(x.w.start)<tEnd);
+  const maxKm=Math.max(1,...inSpan.map(x=>x.w.km||0));
+  // load at a date: the planned km of the week it falls in, eased between week midpoints
+  // the land spans the span's own range: the lightest week lies low, the heaviest high
+  const minKm=Math.min(...inSpan.map(x=>x.w.km||0)), rngKm=maxKm-minKm;
+  const mids=inSpan.map(x=>({t:day(x.w.start)+3.5*DAY,v:rngKm>0.5?((x.w.km||0)-minKm)/rngKm:0.5}));
+  // a terrain, not a bar chart: the weekly values are smoothed once (1-2-1) before they shape the land
+  for(let pass=0;pass<1;pass++){ const v=mids.map(m=>m.v);
+    mids.forEach((m,i)=>{ m.v=(v[Math.max(0,i-1)]+2*v[i]+v[Math.min(v.length-1,i+1)])/4; }); }
+  const loadAt=t=>{ if(!mids.length) return 0; if(t<=mids[0].t) return mids[0].v;
+    for(let i=1;i<mids.length;i++) if(t<=mids[i].t){ const a=mids[i-1],b=mids[i],f=(1-Math.cos(Math.PI*(t-a.t)/(b.t-a.t)))/2; return a.v+(b.v-a.v)*f; }
+    return mids[mids.length-1].v; };
+  const pkAt=t=>{ let k=inSpan[0].pk; inSpan.forEach(x=>{ if(day(x.w.start)<=t) k=x.pk; }); return k; };
+  const tint=k=>`var(--cm-${/^rebase/.test(k)?"rebase":/^(base)/.test(k)?"base":/^(build|bridge)/.test(k)?"build":/^peak/.test(k)?"peak":"taper"})`;
+  const r1=v=>Math.round(v*10)/10;
+  // fields: one per phase in the span, left edge to right edge
+  const fields=[]; inSpan.forEach(x=>{ const f=fields[fields.length-1];
+    if(f&&f.pk===x.pk) f.n++; else fields.push({pk:x.pk,t:Math.max(t0,day(x.w.start)),n:1}); });
+  fields.forEach((f,i)=>{ f.x0=i===0?0:X(f.t); f.x1=i<fields.length-1?X(fields[i+1].t):W; });
+  let svg=fields.map(f=>`<rect class="cm-field" x="${r1(f.x0)}" y="0" width="${r1(f.x1-f.x0)}" height="${H}" style="fill:${tint(f.pk)}"/>`).join("");
+  // contours: four lines whose height follows the planned load, the upper ones rising more
+  const ctrs=[0,1,2,3].map(i=>{ const pts=[];
+    for(let x=0;x<=W;x+=Math.max(6,W/120)){ const t=t0+(x-padL)/(W-padL-padR)*(tEnd-t0);
+      pts.push([x,(H-12-i*12)-loadAt(t)*(10+26*i)]); }
+    return `<path d="M${pts.map(q=>r1(q[0])+" "+r1(q[1])).join("L")}"/>`; }).join("");
+  svg+=`<g class="cm-contour" aria-hidden="true">${ctrs}</g>`;
+  const label=(f,txt)=>`<text class="cm-ph" x="${r1(f.x0+10)}" y="${H-7}">${esc(txt)}</text>`;
+  fields.forEach(f=>{ const w=f.x1-f.x0, full=`${shortOf(f.pk).toUpperCase()} · ${f.n} WK`, bare=shortOf(f.pk).toUpperCase();
+    if(w>=full.length*7.4+18) svg+=label(f,full); else if(w>=bare.length*7.4+18) svg+=label(f,bare); });
+  // the course: today, then the controls and finishes in date order, each on the load line
+  const yC=t=>r1(106-loadAt(t)*72);
+  const pts=[{kind:"start",t:day(today)}];
+  groups.forEach(g=>{ const st=g.weeks[0].start; if(st>today&&day(st)<tEnd) pts.push({kind:"ctrl",t:day(st),date:st,label:nameOf(g.key)}); });
+  (p.tune_ups||[]).forEach(t=>{ if(t.date>today&&day(t.date)<tEnd) pts.push({kind:"ctrl",small:true,t:day(t.date),date:t.date,label:t.label}); });
+  races.forEach(r=>pts.push({kind:"finish",t:day(r.date),date:r.date,label:r.label,ft:r.ft}));
+  pts.sort((a,b)=>a.t-b.t);
+  let n=0; pts.forEach(q=>{ q.x=r1(X(q.t)); q.y=yC(q.t); if(q.kind==="ctrl") q.n=++n; });
+  const R={start:0,ctrl:12,small:8,finish:13};
+  const rad=q=>q.kind==="ctrl"?(q.small?R.small:R.ctrl):q.kind==="finish"?R.finish:9;
+  // one line through every point; each control is filled with its field's tint, so the line stops at
+  // the circle's edge as a printed course does
+  const legs="M"+pts.map(q=>q.x+" "+q.y).join("L");
+  const firstDraw=!CMAP_DRAWN; CMAP_DRAWN=true;
+  svg+=`<path class="cm-course${firstDraw?" draw":""}" d="${legs}" pathLength="1"/>`;
+  const st=pts[0], halo=t=>`style="--halo:${tint(pkAt(t))}"`, fill=t=>`style="fill:${tint(pkAt(t))}"`;
+  svg+=`<path class="cm-mark" ${fill(st.t)} d="M${st.x} ${r1(st.y-10)}L${r1(st.x+9)} ${r1(st.y+6)}L${r1(st.x-9)} ${r1(st.y+6)}Z"/>`;
+  const curTxt=curW?`Today · ${shortOf(curW.pk)} wk ${curW.w.wk}`:"Today";
+  // the label rides above the triangle unless a control's circle or number would sit under it
+  const lw=curTxt.length*6.8+14, blocked=pts.slice(1).some(q=>q.x-rad(q)<st.x+lw+16 && q.x+rad(q)+14>st.x)
+    || (pts[1] && pts[1].y<st.y-4);   // a course climbing away from today would run through the label
+  // under the triangle it reads rightwards, or ends at the triangle when a control sits that close
+  const crowd=blocked && st.x-lw>4 && pts.slice(1).some(q=>q.x-rad(q)-6<st.x+lw);
+  svg+=`<text class="cm-lbl" x="${r1(st.x+(crowd?8:blocked?-4:14))}" y="${r1(blocked?st.y+26:st.y-10)}"${crowd?' text-anchor="end"':""} ${halo(st.t)}>${esc(curTxt)}</text>`;
+  pts.slice(1).forEach(q=>{
+    if(q.kind==="ctrl") svg+=`<circle class="cm-mark" ${fill(q.t)} cx="${q.x}" cy="${q.y}" r="${rad(q)}"><title>${esc(q.n+". "+q.label+(q.small?" (tune-up)":"")+" · "+sessDate(q.date))}</title></circle>`+
+      `<text class="cm-num" ${halo(q.t)} x="${r1(q.x+rad(q)+2)}" y="${r1(q.y-rad(q)+2)}">${q.n}</text>`;
+    else svg+=`<circle class="cm-mark" ${fill(q.t)} cx="${q.x}" cy="${q.y}" r="${R.finish}"/><circle class="cm-mark" ${fill(q.t)} cx="${q.x}" cy="${q.y}" r="8"><title>${esc(q.label+" · "+sessDate(q.date))}</title></circle>`;
+  });
+  // the finish label: the last race in full at the right edge; an earlier race of a chain by name
+  const fins=pts.filter(q=>q.kind==="finish"), last=fins[fins.length-1];
+  fins.slice(0,-1).forEach(q=>{ svg+=`<text class="cm-lbl" x="${q.x}" y="${r1(q.y-19)}" text-anchor="middle" ${halo(q.t)}>${esc(q.label)}</text>`; });
+  if(last){
+    const ft=last.ft&&last.ft.hms?`Projected finish · median ${last.ft.hms}`:"";
+    const below=last.y<=H-58, y1=below?last.y+30:last.y-(ft?36:22), xr=W-10;
+    svg+=`<text class="cm-lbl cm-fin" x="${xr}" y="${r1(y1)}" text-anchor="end" ${halo(last.t)}>${esc(last.label)} · ${esc(dayMonYear(last.date))}</text>`;
+    if(ft) svg+=`<text class="cm-lbl cm-ft" x="${xr}" y="${r1(y1+15)}" text-anchor="end" ${halo(last.t)}>${esc(ft)}</text>`;
+  }
+  // the screen reader reads the course as the strip lists it
+  const desc=[`today ${sessDate(today)}`].concat(pts.slice(1).map(q=>q.kind==="ctrl"
+      ? `${q.n}. ${q.label}${q.small?" (tune-up)":""}, ${sessDate(q.date)}`
+      : `finish: ${q.label}, ${sessDate(q.date)}${q.ft&&q.ft.hms?`, median ${q.ft.hms}`:""}`)).join("; ");
+  host.innerHTML=`<svg class="cm-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="cmT cmD">`+
+    `<title id="cmT">The course from today to the race</title><desc id="cmD">${esc(desc)}.</desc>${svg}</svg>`;
+}
+// SH-141 — the map's finish and the week column date in day-month order: "13 Mar 2027", "16–22 Nov"
+const monShort=d=>d.toLocaleDateString(undefined,{month:"short",timeZone:"UTC"});
+function dayMonYear(iso){ const d=new Date(iso+"T00:00:00Z"); return `${d.getUTCDate()} ${monShort(d)} ${d.getUTCFullYear()}`; }
+function weekSpanTxt(mon){ const a=new Date(mon+"T00:00:00Z"), b=new Date(weekEndIso(mon)+"T00:00:00Z");
+  return a.getUTCMonth()===b.getUTCMonth() ? `${a.getUTCDate()}–${b.getUTCDate()} ${monShort(b)}`
+    : `${a.getUTCDate()} ${monShort(a)} – ${b.getUTCDate()} ${monShort(b)}`; }
+// SH-141 — the binding-limit line the Today page and the laptop's This week column share
+function holdLine(L){
+  const b=L&&L.binding, ax=b?L[b]:null;
+  return b ? `This week is held by <b>${esc(LIMIT_NAMES[b]||b)}</b>${ax&&ax.ceiling!=null?` — ${limV(ax.laid,ax.unit)} of ${limV(ax.ceiling,ax.unit)} ${esc(limU(ax.unit||""))}`:""}${ax&&ax.basis?` <span class="muted">(${esc((BASIS[ax.basis]||{}).label||ax.basis)})</span>`:""}.` : "No limit binds this week.";
+}
+// SH-141 — the shape figures under the week; /api/shape fills them whenever it lands
+let SHAPE_LATEST=null;
+function paintShapeFigs(){
+  const el=$("#twshape"), s=SHAPE_LATEST; if(!el) return;
+  if(!s){ el.innerHTML=""; return; }
+  const f=(k,v)=>v==="—"?"":`<span>${k} <b>${v}</b></span>`;
+  el.innerHTML=`<span class="twlbl">Current shape</span>${f("VO₂max",fmt(s.effective_vo2max,1))}${f("Fitness",fmt(s.fitness,0))}`+
+    `${f("Fatigue",fmt(s.fatigue,0))}${f("Form",s.performance==null?"—":(s.performance>0?"+":"")+fmt(s.performance,0))}`;
+}
+// a limit row's source panel opens under it; one open at a time within its table
+function limSetOpen(el,open){
+  el.setAttribute("aria-expanded", String(open));
+  const src=limSrc(el); if(src) src.hidden=!open;
+  const cta=el.querySelector(".limcta"); if(cta) cta.textContent=open?"Hide the source ↑":"Why, and the source →";
+}
+// SH-141 — This week on the laptop's first screen: the seven days, the totals, the shape figures and
+// the one limit that holds the week; under both columns, the week's limits as the full table.
+const KIND_SHORT={easy:"Easy",long:"Long",long_mp:"Long · MP",interval:"Intervals",tempo:"Tempo",race_pace:"Race pace",race:"Race",progression:"Progression"};
+let FV_LIM_OPEN=null;
+function renderThisWeek(it, today){
+  const host=$("#thisweek"), lims=$("#fvlimits"), h=$("#h-week");
+  if(!host) return;
+  if(h) h.innerHTML=it?`This week <span class="muted secsub">— ${esc(it.phase.split(" ")[0])} week ${esc(String(it.w.wk))}</span>`:"This week";
+  if(!it||!it.w||!it.w.start||!weekHoldsToday(it.w,today)){
+    host.innerHTML=`<div class="empty">${SH_READONLY?"No plan published yet.":"No plan covers this week."}</div><div class="twshape" id="twshape"></div>`;
+    paintShapeFigs(); if(lims) lims.innerHTML=""; return;
+  }
+  const w=it.w;
+  const days=weekDates(w.start).map(d=>{
+    const ss=(w.sessions||[]).filter(x=>x.date===d&&!(x.kind==="rest"&&!x.done&&!x.unplanned)), s=ss.find(x=>!x.unplanned)||ss[0];
+    const wd=new Date(d+"T00:00:00Z").toLocaleDateString(undefined,{weekday:"short",timeZone:"UTC"});
+    const dn=+d.slice(8);
+    const isToday=d===today;
+    if(!s) return `<li class="twd rest${isToday?" today":""}"${isToday?' aria-current="date"':""}><span class="twdl">${esc(wd)} ${dn}</span><b>Rest</b>${isToday?'<span class="twds">today</span>':""}</li>`;
+    const kind=s.unplanned?"extra run":(KIND_SHORT[s.kind]||String(s.kind||"run").replace(/_/g," "));
+    const km=s.actual&&s.actual.km!=null?s.actual.km:s.km;
+    const mark=s.unplanned?`<span class="smk extra" role="img" aria-label="extra run">${SMK.extra}</span>`
+      :s.done?`<span class="smk done" role="img" aria-label="done">${SMK.done}</span>`
+      :s.missed?`<span class="smk missed" role="img" aria-label="missed">${SMK.missed}</span>`:"";
+    const sub=`${esc(kind)}${isToday&&!s.done?" · today":""}`;
+    const act=!SH_READONLY&&(s.done||s.unplanned)&&s.activity_id;
+    const cls=`twd${isToday?" today":""}${s.missed?" missed":""}${(s.reps&&s.reps.length)||s.race?" q":""}`;
+    const inner=`<span class="twdl">${esc(wd)} ${dn}</span><b>${km!=null?U.d(km):"—"}</b><span class="twds">${mark}${sub}</span>`;
+    return `<li class="${cls}"${isToday?' aria-current="date"':""}>${act?`<button type="button" class="twdbtn" data-act-id="${s.activity_id}" title="View this run on the map">${inner}</button>`:inner}</li>`;
+  }).join("");
+  const split=(w.partial&&w.km_done!=null)?`<span class="muted">${U.d(w.km_done)} done · ${U.d(w.km_ahead)} to go</span>`:"";
+  const L=w.limits;
+  host.innerHTML=`<div class="twdates muted">${weekSpanTxt(w.start)}${w.proj_ctl!=null?` · fitness ${Math.round(w.proj_ctl)} at week end`:""}</div>
+    <ol class="twdays">${days}</ol>
+    <div class="twtot"><span class="twkm">${U.d(w.km)} ${U.unit} · ${w.runs} runs</span>${split}</div>
+    ${w.intent?`<div class="twintent muted">${w.intent}</div>`:""}
+    <div class="twshape" id="twshape"></div>
+    ${L?`<div class="twhold">${holdLine(L)}${L.binding&&L[L.binding]?`<div class="twwhy muted">${esc(limitSentence(L.binding,L[L.binding],w,L))}</div>`:""}</div>`:""}`;
+  paintShapeFigs();
+  host.querySelectorAll(".twdbtn[data-act-id]").forEach(el=>el.addEventListener("click",()=>{
+    shPush({act:+el.dataset.actId}); loadActivity(+el.dataset.actId); scrollToEl(document.getElementById("recent"));
+  }));
+  if(!lims) return;
+  lims.innerHTML=limitsHtml(L, w, true);
+  lims.querySelectorAll(".limhd").forEach(el=>{
+    if(el.dataset.lim===FV_LIM_OPEN) limSetOpen(el,true);
+    el.addEventListener("click",()=>{
+      const open=el.getAttribute("aria-expanded")==="true";
+      lims.querySelectorAll(".limhd").forEach(o=>{ if(o!==el) limSetOpen(o,false); });
+      limSetOpen(el,!open); FV_LIM_OPEN=open?null:el.dataset.lim;
+    });
+  });
+}
 function renderPlan(p){
   const host=$("#plan");
   // the public box removes the Generate button — its empty state must not point at it (UX-11)
-  if(!p){ armCountdown(null); renderCourseStrip(null); host.innerHTML=`<div class="empty">${SH_READONLY
+  if(!p){ armCountdown(null); renderCourseStrip(null); renderCourseMap(null);
+    renderThisWeek(null, (LOG&&LOG.today)||new Date().toISOString().slice(0,10)); host.innerHTML=`<div class="empty">${SH_READONLY
       ? "No plan published yet."
       : `No plan yet — hit <b>Generate plan</b>.`}</div>`; return; }
   LAST_PLAN=p;   // §CHAIN3 — the race selector re-renders off this without re-fetching /api/plan
@@ -2437,6 +2634,7 @@ function renderPlan(p){
   // arm AFTER the innerHTML above lands the span; no shown race (or no bar) disarms the tick.
   // Works identically on the public box — date + start_time are allowlisted and #objbar exists there.
   renderCourseStrip(p, today0);   // SH-140 — the course strip sits under the objective card
+  renderCourseMap(p, today0);     // SH-141 — the laptop draws the course as a map above it
   if(ob && cdRace) armCountdown(cdRace.date, (cdObj&&cdObj.start_time)||null, (cdObj&&(cdObj.start_tz||cdObj.default_tz))||null);
   else armCountdown(null);
   const totalw=p.phases.reduce((s,x)=>s+x.weeks,0);
@@ -2589,6 +2787,7 @@ function renderPlan(p){
     || allWeeks.find(x=>x.w.start && x.w.start>today) || allWeeks[allWeeks.length-1] || null;
   if(selIt) WEEK_SEL=selIt.pk+":"+selIt.w.wk;
   const curIt = allWeeks.find(x=>weekHoldsToday(x.w, today)) || selIt;   // the tiles read THIS week
+  renderThisWeek(curIt, today);   // SH-141 — the laptop's first screen reads the same week
   const hmm=s=>{ s=Math.round(Math.max(0,s)); return Math.floor(s/3600)+":"+String(Math.floor(s%3600/60)).padStart(2,"0"); };
   // a typed goal in seconds: "3:45" reads as h:mm on a marathon and "45:00" as mm:ss on a 10K, so a
   // two-part time takes the reading nearer the race's own median
@@ -2898,11 +3097,7 @@ function renderPlan(p){
   // SH-86 — a limit row opens its source panel: the sentence's why, the rule, the named source
   // SH-86d — an accordion: one card open at a time within its .limits grid; opening one closes
   // the others, clicking the open card closes it
-  const limSet=(el,open)=>{
-    el.setAttribute("aria-expanded", String(open));
-    const src=limSrc(el); if(src) src.hidden=!open;
-    const cta=el.querySelector(".limcta"); if(cta) cta.textContent=open?"Hide the source ↑":"Why, and the source →";
-  };
+  const limSet=limSetOpen;
   host.querySelectorAll("#plan .limall").forEach(el=>el.addEventListener("click",()=>{
     LIMS_ALL=!LIMS_ALL; LIM_OPEN=null; renderPlan(LAST_PLAN);
     const b=$("#weekpane .limall"); if(b) b.focus({preventScroll:true});
@@ -2962,7 +3157,8 @@ async function loadPlan(){ try{ await refreshPlan(); }catch(e){ tileFail($("#pla
   // refreshPlan() is what normally fires loadDrift(), so a failed plan load would leave #drift parked on
   // "Loading…" for the life of the page. Terminate it HERE rather than also calling loadDrift() at boot:
   // that fired a second /api/plandrift on every healthy load (the plan's heaviest read, twice per page).
-  tileFail($("#drift"), "Plan drift", loadDrift, e); } }
+  tileFail($("#drift"), "Plan drift", loadDrift, e);
+  tileFail($("#thisweek"), "This week", loadPlan, e); } }   // SH-141 — the first screen's week reads the plan too
 // SH-86 — the races drawer: the button lives in the section heading (outside #plan's re-renders),
 // so its wiring lands once here; renderPlan re-hides or re-shows the drawer from RACES_OPEN.
 { const rbtn=$("#racesBtn");
@@ -4258,8 +4454,23 @@ if(_setDlg){
 })();
 // 0.57.0 (§5.2, review U6) — a section rail on wide screens: the same list the phone's tab bar
 // implies, one link per section, opening a closed section on the way. Desktop only (CSS ≥1100px).
+// SH-141 — one slim bar on a laptop: the theme control and the hub link join the header row there;
+// a phone keeps them on their own row above it, as before
+(function(){
+  const head=document.querySelector("main.wrap > header"), bar=head&&head.querySelector(".bar"),
+        top=document.querySelector(".topbar"), ctl=top&&top.querySelector(".topctl"), hub=top&&top.querySelector(".hublink");
+  if(!head||!bar||!top||!window.matchMedia) return;
+  const mq=matchMedia("(min-width:761px)");
+  const place=()=>{ if(mq.matches){ if(ctl) bar.append(ctl); if(hub) head.prepend(hub); }
+                    else { if(hub) top.prepend(hub); if(ctl) top.append(ctl); } };
+  place(); mq.addEventListener("change", place);
+})();
 function buildRail(){
-  const secs=[...document.querySelectorAll("main.wrap > .section, main.wrap > details.section")].filter(s=>s.id!=="sec-runs" && s.offsetParent!==null || s.tagName==="DETAILS");
+  // SH-141 — the readiness section sits in the first screen's two-column row; This week and the
+  // limits table share its screen, so they take no link of their own
+  const secs=[...document.querySelectorAll("main.wrap > .section, main.wrap > .fview > .section, main.wrap > details.section")]
+    .filter(s=>s.id!=="sec-week" && s.id!=="sec-limits")
+    .filter(s=>s.id!=="sec-runs" && s.offsetParent!==null || s.tagName==="DETAILS");
   const items=secs.map(s=>{ const h=s.querySelector("h2"); if(!h) return null;
     const label=(h.childNodes[0]&&h.childNodes[0].textContent||h.textContent).trim().replace(/\s+/g," ");
     return {id:s.id, label}; }).filter(Boolean);
@@ -4301,6 +4512,8 @@ if(SH_READONLY){
   // §RB — the run browser (route geo + HR calendar) is private-only: drop its section + links too.
   ["sec-health","sec-zones","settingsDialog","firstrun","sec-runs","runsLink","durcard","effcard"].forEach(id=>{const e=$("#"+id); if(e) e.remove();});
   ["syncBtn","backfillBtn","backfillBox","planBtn","settingsBtn"].forEach(id=>{const e=$("#"+id); if(e) e.remove();});
+  // SH-141 — the section list was built before the private sections left; drop their links too
+  document.querySelectorAll("nav.rail a[data-sec]").forEach(a=>{ if(!document.getElementById(a.dataset.sec)) a.remove(); });
   const cluster=document.querySelector(".topctl");
   if(cluster){
     let extra='<span class="ro-badge" title="Read-only public view">read-only</span>';
@@ -4323,8 +4536,7 @@ if(SH_PAGE==="today"){
     let cur=null;
     for(const k of Object.keys(p||{})){ const v=p[k]; if(v&&typeof v==="object"&&Array.isArray(v.weeks)) for(const w of v.weeks){ if(w.start&&w.start<=today&&today<=weekEndIso(w.start)) cur=w; } }
     if(!cur||!cur.limits) return;
-    const L=cur.limits, b=L.binding, ax=b?L[b]:null;
-    const line = b ? `This week is held by <b>${esc(LIMIT_NAMES[b]||b)}</b>${ax&&ax.ceiling!=null?` — ${limV(ax.laid,ax.unit)} of ${limV(ax.ceiling,ax.unit)} ${esc(limU(ax.unit||""))}`:""}${ax&&ax.basis?` <span class="muted">(${esc((BASIS[ax.basis]||{}).label||ax.basis)})</span>`:""}.` : "No limit binds this week.";
+    const L=cur.limits, line=holdLine(L);
     let lines = `<div class="whyline"><b>Binding limit:</b> ${line}</div>`;
     // §C (0.59.0) — the judged down week's read, when this is one
     const dl=cur.deload;

@@ -10,6 +10,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.91.1] - 2026-11-21
+
+### Fixed
+
+- **The course map ends at the race the objective line names.** With more than one A-race planned, the map ran
+  to the last race of the chain, so a race a few weeks away was squeezed against the left edge and its label, the
+  today label and the controls overprinted each other. The map now runs from today to the next race (or to the leg
+  picked in the races tile); the races after it stay in the plan below.
+- **The today label on the course map no longer runs under a nearby control.** When a control sits just after
+  today, the label ends at the triangle instead.
+
+## [0.91.0] - 2026-11-21
+
+### Changed
+
+- **The laptop console (761 px and wider) is rebuilt to the layout picked for the Overprint makeover, not only its
+  colours.** One slim bar across the top carries the name and motto on the left and the actions on the right, Sync
+  now first, with the theme switch in the same row. From 1180 px the section list is a full-height sidebar with the
+  magenta control circle on the section in view.
+- **A course map opens the console.** Each phase is a field tinted for its weeks, and contour lines rise and fall
+  with the planned weekly distance. The magenta course runs from a triangle at today through a numbered control at
+  each phase change and tune-up to a double circle at the race, labelled with the race, its date and the projected
+  median finish. The map is drawn at the window's own width, so its type never shrinks, and it redraws when the
+  window changes size. The course line draws once on load; with reduced motion it is shown static.
+- **The objective card is folded into the map.** The A-race tag, race, date, weeks out, the live countdown and the
+  verdict now read as one line under it.
+- **Under the map, Today and This week sit side by side.** Today leads with the session's distance and facts, then
+  the readiness verdict as a pill with its sentence, then the check-in as a compact form. This week shows the seven
+  days (today outlined, each day's distance, done and missed marks; a run day opens that run), the week's total
+  with the done and to-go split, its intent, the current shape figures (VO₂max, fitness, fatigue, form), and the
+  limit that holds the week with its reason. This week's limits follow as the full ruled table across both columns;
+  a row opens its sentence and source.
+- **Between 761 and 1179 px the same order stacks into one column.** The phone layout and the Today page keep their
+  order; on a laptop the Today page gets the slim bar over its usual column.
+
+### Fixed
+
+- **On the public read-only box the section list linked to sections that box removes** (zones, health markers).
+  Those links are gone.
+
 ## [0.90.0] - 2026-11-21
 
 ### Changed
