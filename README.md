@@ -127,8 +127,8 @@ everything.
 | Sync · Backfill · Settings · Backup | — | ✅ |
 | Add / remove / re-prioritize objectives | list only | ✅ |
 
-The public container runs `SH_READONLY=1` with **no tokens** and a query-only DB connection. It cannot
-sync or write, and the medical and location endpoints are withheld server-side, not just hidden in the UI.
+The public container runs `SH_READONLY=1` with **no Runalyze credentials** and a query-only DB connection.
+It cannot sync or write, and the medical and location endpoints are withheld server-side, not just hidden in the UI.
 
 ## Manual
 Setup, the first-run checklist, the daily and weekly workflow, and how to read every panel are in
