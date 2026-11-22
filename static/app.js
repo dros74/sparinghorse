@@ -1995,12 +1995,13 @@ const PLAN_SOURCES={
     caveat:"One observational study; injuries were self-reported."},
   long_max:{title:"Long-run limit", basis:"L",
     what:"The longest any single run may be, as a distance and as a time on your feet at the run's own planned pace, whichever comes first.",
-    rule:"At most 35 km or 3 h 30 min while the plan builds; the conservative restart blocks keep their own shorter caps. The kilometres the limit holds back stay on the easy runs.",
-    refs:[{cite:"Fokkema T et al. Training for a (half-)marathon: training volume and longest endurance run related to performance and running injuries. Scand J Med Sci Sports 2020;30(9):1692-1704.", finding:"In 441 marathoners, a longest run over 35 km was no faster than one of 30 to 35 km and carried the same injury rate; one under 25 km was 13 minutes slower."},
+    rule:"At most 35 km or 3 h 30 min while the plan builds toward a marathon, a custom race or no race; toward a half marathon 26 km or 2 h 30 min, a 10 km 22 km or 2 h, a 5 km 20 km or 1 h 45 min. A shorter race whose build runs straight on into a later race keeps the longer limit of the two. The conservative restart blocks keep their own shorter caps. The kilometres the limit holds back stay on the easy runs; a Conservative plan adds no run day, so when the runs reach the limit the rest is held back and the week shows how much.",
+    refs:[{cite:"Fokkema T et al. Training for a (half-)marathon: training volume and longest endurance run related to performance and running injuries. Scand J Med Sci Sports 2020;30(9):1692-1704.", finding:"In 441 marathoners, a longest run over 35 km was no faster than one of 30 to 35 km and carried the same injury rate; one under 25 km was 13 minutes slower. In 556 half-marathoners, a longest run over 21 km went with a finish about 4 minutes faster than one of 15 to 21 km, with no more injuries."},
           {cite:"Knopp M et al. Quantitative analysis of 92 12-week sub-elite marathon training plans. Sports Med Open 2024;10:50.", finding:"The longest run of the plans was 31 to 35 km at every weekly volume."},
-          {cite:"Hunter JG et al. Fast running does not contribute more to cumulative load than slow running. Med Sci Sports Exerc 2019;51(6):1178-1185.", finding:"Slow running put more cumulative load on the shin per distance than fast running, through more steps: time on feet carries load that distance alone does not show."}],
-    use:"The 35 km comes from the studies. The 3 h 30 min was chosen on 24 Oct 2026: no study separates time on feet from distance, and coaching guidance ranges from 2.5 hours (Daniels) to about the runner's marathon time (McMillan). The week's total load stays the same; only the longest run is held.",
-    caveat:"The distance limb rests on observational studies; the time limb is a judgement inside the coaching range."},
+          {cite:"Hunter JG et al. Fast running does not contribute more to cumulative load than slow running. Med Sci Sports Exerc 2019;51(6):1178-1185.", finding:"Slow running put more cumulative load on the shin per distance than fast running, through more steps: time on feet carries load that distance alone does not show."},
+          {cite:"Daniels J. Daniels' Running Formula. 3rd ed. Champaign (IL): Human Kinetics; 2014.", finding:"Caps a long run at 150 minutes, or 25 % of the week's distance, whichever is less."}],
+    use:"The marathon's 35 km comes from the studies; its 3 h 30 min is a judgement, since no study separates time on feet from distance and coaching guidance ranges from 2.5 hours (Daniels) to about the runner's marathon time (McMillan). The half's 2 h 30 min is Daniels' cap; its 26 km is a judgement above the 21 km line where the study saw the gain. The 10 km and 5 km limits are judgements: we found no study that measured them. The week's total load stays the same; only the longest run is held.",
+    caveat:"Only the marathon's 35 km rests on observational studies. The half's 26 km and the 10 km and 5 km limits are judgements, set on the generous side; the marathon's time limb is a judgement inside the coaching range."},
   eq_week:{title:"Impact load, week", basis:"A",
     what:"The week's kilometres weighted by speed, because a fast kilometre loads tendons and bones more than an easy one: marathon pace counts 1.4×, threshold 2.5×, intervals 3.5×.",
     rule:"At most 1.3× the heaviest week of the last four, counting the runs actually run.",
@@ -2047,8 +2048,17 @@ const PLAN_SOURCES={
     use:"Each quality session carries the part it mainly builds; the phase line sums them.",
     caveat:"The share of each part per phase is the app's own reading of Davis."}
 };
+// §LRDIST — the long-run limit chip's tooltip reads the week's own limit (the race it builds toward sets it).
+function longMaxTip(w){
+  const lm=(w.limits&&w.limits.long_max)||{};
+  const mk=lm.max_km||35, mn=lm.ceiling||210;
+  const d=String(+Number(U.d(mk)).toFixed(1));
+  return `Long-run limit: this week's long run was held to ${d} ${U.unit} or ${Math.floor(mn/60)} h ${String(mn%60).padStart(2,"0")} min at its planned pace, whichever comes first.`
+    +(mk>=35?" Past 35 km the studies found no further gain.":"")
+    +" The rest of the week's volume is on the easy runs; weekly load unchanged.";
+}
 // one-line credit per limit, for the tile (SH-86)
-const SOURCE_SHORT={chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"3:1 periodisation convention"};
+const SOURCE_SHORT={chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"3:1 periodisation convention"};
 // the source panel for one limit (SH-86): every text escaped; an unknown key is no panel.
 // SH-86c — in three parts (top / left / right) so a panel can lay the sections in two columns
 // (.srccols): the week line, the what and the rule on the left; the named sources, the use, the
@@ -2217,7 +2227,7 @@ function weekHtml(w,p,today){
                // §PRO9 — long-run progression cap (Aarhus injury lever); §3.1 — biomechanical (eq_km) load ease
                w.long_step_capped?`<span class="wfz" title="Long-run progression cap: this week's long run was held to +10% over your longest run of the last 4 weeks — the strongest single injury lever (a sharp long-run jump predicts injury more than mileage jumps). Freed volume went to easy runs; weekly load unchanged.">long-run held (+10%)</span>`:'',
                // §LRMAX — the long-run limit (35 km or 3 h 30 min, the shorter)
-               w.long_max_capped?`<span class="wfz" title="Long-run limit: this week's long run was held to 35 km or 3 h 30 min at its planned pace, whichever comes first. Past 35 km the studies found no further gain. The rest of the week's volume is on the easy runs; weekly load unchanged.">long run at its limit</span>`:'',
+               w.long_max_capped?`<span class="wfz" title="${esc(longMaxTip(w))}">long run at its limit</span>`:'',
                w.long_held?`<span class="wfz" title="Long run kept at its ladder rung (${U.d(w.long_held.rung_km)} ${U.unit}): your easy days ran over this week's sheet, so the sheet runs over the bar and the long run keeps its distance. Only the load ceilings can shorten it.">long run kept</span>`:'',
                w.run_moved?`<span class="wfz" title="${w.run_moved.length>1?'Runs':'Run'} moved from ${w.run_moved.map(m=>sessDate(m.from).split(' - ').pop()).join(' and ')} to keep that day's load under the ceiling. The distance and session are unchanged.">run moved</span>`:'',
                // §REST — the day-spacing gate: the week wanted another run day but every open day
@@ -2225,6 +2235,9 @@ function weekHtml(w,p,today){
                // §REST2 — …and how much it cost, when the engine can measure it. A boolean says the
                // spacing held; the km says what the week gave up for it, which is the number worth arguing with.
                w.rest_gated?`<span class="wfz" title="Day-spacing guard: this week kept its run days instead of adding another — every open day would have chained too many running days in a row. The volume that won't fit on legal days is held back, not crammed into longer easy runs. Your rest days and the +10% long-run ceiling both stand.">held to rest days — spacing kept${w.rest_shed_km?' · −'+w.rest_shed_km+'km':''}</span>`:'',
+               // §LRDIST — a Conservative week whose runs reached the race's long-run limit: no day is
+               // added there, so what does not fit is held back, and the chip says how much
+               w.limit_shed_km?(()=>{const d=String(+Number(U.d(w.limit_shed_km)).toFixed(1));return `<span class="wfz" title="Long-run limit: this week's runs reached the long-run limit of the race it builds toward, or the long run its share of the week. The Conservative plan adds no run day to make room, so the ${d} ${U.unit} that do not fit are held back: the week is lighter, not denser.">runs at the long-run limit · −${d} ${U.unit}</span>`;})():'',
                w.bio_capped?`<span class="wfz" title="Biomechanical load ease: this week's pace-weighted 'damage-equivalent' load (fast km count for more) jumped too far above your recent weeks, so the fast work was eased to easy — aerobic volume kept, only the high-damage fast km reduced. The biomechanical/tissue-damage axis (informed by John Davis), invisible to heart-rate load.">fast load eased</span>`:'',
                // §AV — laid around declared away days (private payload only: the public box strips av_dates)
                w.av_dates?`<span class="eased" title="Away days: the week is laid around the days you declared unavailable — runs relocated to the nearest legal day, spacing kept${w.av_shed?'; too few legal days remained, so '+w.av_shed+' run'+(w.av_shed>1?'s were':' was')+' shed and the load went with them (a travel week is lighter, never crammed)':''}.">✈ away ${w.av_dates.map(sessDate).join(', ')}${w.av_shed?' · −'+w.av_shed+' run'+(w.av_shed>1?'s':''):''}</span>`:'',

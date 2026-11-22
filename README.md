@@ -348,10 +348,16 @@ byte-identical with them dormant.
   previous four weeks. Frandsen et al. 2025 followed 5,200 runners for 18 months: a single run more than 10 %
   longer than the longest run of the previous 30 days raised the rate of overuse injury, and week-to-week
   volume changes did not predict it. The +10 % is the study's own threshold.
-- **Long-run limit.** No single run is laid past **35 km or 3 h 30 min** at its own planned pace, whichever
-  comes first. The distance follows Fokkema et al. 2020 and Knopp et al. 2024, which found no further gain from a
-  longest run past about 35 km; the time is a judgement, since slower running puts more steps into each
-  kilometre. The kilometres it holds back stay on the easy runs.
+- **Long-run limit.** No single run is laid past the limit of the race the week builds toward, at its own
+  planned pace, whichever of distance and time comes first: **35 km or 3 h 30 min** for a marathon (assertive
+  plan only), **26 km or 2 h 30 min** for a half marathon, **22 km or 2 h** for a 10 km, **20 km or 1 h 45 min**
+  for a 5 km (both plans). The marathon distance follows Fokkema et al. 2020 and Knopp et al. 2024, which found no
+  further gain from a longest run past about 35 km; the half marathon's follows Fokkema et al. 2020 too, whose
+  best-finishing band was open-ended, so 26 km is a judgement, and 2 h 30 min is Daniels' cap on any long run.
+  The 10 km and 5 km limits are judgements; we found no study that measured them. A shorter race's weeks keep the
+  marathon's limit when a marathon follows with no build of its own. The kilometres a limit holds back stay on
+  the easy runs in the assertive plan; the conservative plan holds the long run and every easy run to a shorter race's limit and shows
+  what it held back.
 - **Biomechanical load (`eq_km`).** A pace-weighted "damage-equivalent" distance (fast kilometres count
   for several easy ones), following the tissue-damage axis Davis's biomechanical-load work highlights. A
   soft brake trims a week's fast work when that damage proxy spikes, even if mileage looks fine. The
@@ -387,7 +393,7 @@ regime keeps its gentler classic mix; only the tags show there.
 > Friel (*Total Heart Rate Training*, %LTHR zones), Daniels (*Daniels' Running Formula*, VDOT pacing;
 > with Gilbert, *Oxygen Power*, the oxygen-cost tables behind it) and
 > [Jones](https://doi.org/10.1113/JP284205) (physiological resilience). The specific thresholds (the
-> `eq_km` damage weighting, the 80 %-of-5k LT1, the +10 % long-run cap, the 3 h 30 min long-run limit, and the maintenance/progression
+> `eq_km` damage weighting, the 80 %-of-5k LT1, the +10 % long-run cap, the long-run limits (3 h 30 min for a marathon; 26 km, 22 km and 20 km for the shorter races), and the maintenance/progression
 > fractions of the component periodization) are our own operationalization, tuned to one athlete's
 > data, not prescriptions issued by any of these authors. The cadence-playlist feature's own references
 > are in [MANUAL §9](MANUAL.md#9-cadence-playlists-optional).

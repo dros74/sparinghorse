@@ -8644,6 +8644,7 @@ _PV_SESSION = {"activity_id": True, "actual": {"km": True, "pace": True}, "compo
                # would make the public card unable to tell a tune-up from the goal race.
                "tune_up": True,
                "reps": _PV_REPS, "rest_gated": True, "rest_shed_km": True,
+               "limit_shed_km": True,   # §LRDIST — the km the race's long-run limit held back (prescription)
                "runs": True, "strides": True, "trimp": True,
                # `unplanned` = a run on a day the plan places no session. It carries `km: None`
                # (there IS no prescription), and the card reads the FLAG to know that — so
@@ -8696,6 +8697,9 @@ _PV_WEEK = {"adjusted": True, "clipped": True, "deload_forced": True, "deload_pu
             # reason the flag travels with the lighter km (§100): a number withheld from the box that
             # publishes what it explains is how the public view states something the private one doesn't.
             "rest_gated": True, "rest_shed_km": True,
+            # §LRDIST — the same class on a Conservative week: the km the race's long-run limit held back
+            # when the runs reached it (no day is added there). The card prints it beside the chip.
+            "limit_shed_km": True,
             # §LIMITS (0.58.0) — the governors' ceilings and headroom per axis: they describe the
             # PRESCRIPTION (the same class as proj_acwr and eq_km above), never the athlete's body.
             "limits": {"regime": True, "binding": True,
@@ -8936,6 +8940,8 @@ _PV_WITHHELD = {
     "plan.<phase>.weeks[].quality[].carve",          # §ROT — the threshold run's lay instruction; `kind` already names the session
     "plan.<phase>.weeks[].sessions[].rot",           # §ROT — the marker on the carved run (the per-session step and §H2's un-carve read it)
     "readiness.session.rot",                         # §ROT — the same marker on today's session in /api/readiness
+    "plan.<phase>.weeks[].race_type",        # §LRDIST — the race a week's long-run limit follows; internal, the
+    #                                         limit's numbers are public in `limits.long_max`, the console never reads it
     "plan.<phase>.weeks[].av_dates",         # §AV — away days are an empty-house broadcast
     "plan.<phase>.weeks[].av_shed",
     "plan.<phase>.weeks[].sessions[].reflection",   # free text, the readiness-note posture

@@ -34,3 +34,5 @@ license them under the project's AGPL-3.0-or-later terms; a lightweight Develope
 Origin (DCO) sign-off may be requested to keep the project's licensing options open.
 
 <!-- Add yourself here when you contribute: Name <email or handle> -->
+
+- Andrel666 — idea for race-distance long-run limits (SH-143)

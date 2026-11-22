@@ -1555,11 +1555,13 @@ def _stc_public_view_coverage(db):
     plans = []
     for regime in ("caution", "assertive"):
         plans.append(S.generate_plan(db, force_regime=regime))
-    fx, fx_today = _race_fixture_db("marathon")
-    try:
-        plans.append(S.generate_plan(fx, today=fx_today))
-    finally:
-        fx.close()
+    # §LRDIST — and a shorter race's road: its weeks carry `race_type`, which no marathon road emits
+    for _rt in ("marathon", "half"):
+        fx, fx_today = _race_fixture_db(_rt)
+        try:
+            plans.append(S.generate_plan(fx, today=fx_today))
+        finally:
+            fx.close()
     # (a2) a TWO-RACE road: §CHAIN2 gives the chain's recovery phase `after` / `after_type`, fields
     # no single-race road emits (SH-57: the live database tripped this det, the fixtures never did).
     fx2, fx2_today = _race_fixture_db("marathon", weeks_out=12)
@@ -9789,6 +9791,354 @@ def _stc_long_run_max():
                "MP finish and the week's load are kept; the limit is named, published, and inert under a "
                "tighter step cap or with no cap",
                passed=not fails, expect="time limb on slow pace, km limb on fast; flags, note, axis",
+               got={"violations": fails or "none", **detail})
+
+
+def _stc_long_run_by_race():
+    """§LRDIST (SH-143) — the long-run limit follows the race the week builds toward: half 26 km or
+    2 h 30 min, 10 km 22 km or 2 h, 5 km 20 km or 1 h 45, at the run's planned pace, the shorter; any
+    other week keeps the marathon limit and lays exactly as before. Locks: (a) assertive half, km limb;
+    (b) time limb; (c) 10 km and 5 km; (d) caution, where no step cap exists; (e) byte-identity for no
+    race type, a marathon and a custom race, and the helper defaults; (f) the published axis; (g) the
+    stamp, end to end on the chained-race golden, and the published axis on every stamped week;
+    (h) caution: every easy run held at the limit and named, what does not fit said as
+    `limit_shed_km`; (i) caution with one run carrying the whole easy budget; (j) the easy long
+    run's rounding guard; (k) the MP long run stepped down to the race's own limit, in both regimes;
+    (l) the held flag's tolerance; (n)/(p) the assertive easy runs held to the limit's minutes, an
+    away week's too; (m) the stamp
+    walks the chain of races (pure, and end to end on two chains whose half is subordinate);
+    (o) the week-level `limit_shed_km` equals its sessions' marker, on a full week and a straddling one.
+    Pure."""
+    from datetime import date
+    fails, detail = [], {}
+    mon = date(2026, 11, 16)                           # a Monday
+    wk = {"wk": 1, "km": 90, "runs": 5, "long": 40, "strides": 0, "phase": "peak", "role": "build",
+          "quality": [{"kind": "long_mp", "zone": "marathon", "frac": 0.10, "attach": "long",
+                       "label": "long-fast resilience run", "component": "resilience"}]}
+
+    def lay(easy, mp, cap, race=None):
+        zones = {"easy": easy, "easy_top": easy, "marathon": mp, "threshold": mp - 30, "interval": mp - 60}
+        budget = float(wk["km"]) * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
+        w = dict(wk, race_type=race) if race else dict(wk)
+        sess, _ = E._distribute_week(w, mon, budget, easy, zones, long_km_cap=cap)
+        return sess
+
+    longest = lambda ss: max(ss, key=lambda x: x.get("km") or 0.0)
+    work_min = lambda s: sum((r.get("minutes") or 0) for r in (s.get("reps") or []) if r.get("effort") == "work")
+    trimp = lambda ss: round(sum(x.get("trimp") or 0.0 for x in ss), 1)
+    key = lambda ss: [(x["date"], x["kind"], x["km"], x["minutes"], x["trimp"], x["note"]) for x in ss]
+
+    def within(tag, ss, km, mn):
+        over = [(x["date"][5:], x["km"], x["minutes"]) for x in ss
+                if (x.get("km") or 0) > km + 1e-9 or (x.get("minutes") or 0) > mn]
+        if over:
+            fails.append(f"({tag}) runs past the limit {km} km / {mn} min: {over}")
+
+    # (a)/(b)/(c) assertive: each race at a fast pace (km limb) and the half also at a slow one (time limb)
+    cases = (("a-half", "half", 270, 235, 26.0, 150, "half-marathon long-run limit (26 km or 2 h 30 min"),
+             ("b-half-time", "half", 375, 340, 26.0, 150, "half-marathon long-run limit (26 km or 2 h 30 min"),
+             ("c-10k", "10k", 270, 235, 22.0, 120, "10 km long-run limit (22 km or 2 h 00 min"),
+             ("c-5k", "5k", 270, 235, 20.0, 105, "5 km long-run limit (20 km or 1 h 45 min"))
+    for tag, race, easy, mp, km, mn, note in cases:
+        free, held = lay(easy, mp, 60.0), lay(easy, mp, 60.0, race)
+        lf, lh = longest(free), longest(held)
+        detail[tag] = {"free": [lf["km"], lf["minutes"]], "held": [lh["km"], lh["minutes"]],
+                       "trimp": [trimp(free), trimp(held)]}
+        if not lf["km"] > km:
+            fails.append(f"({tag}) vacuous: the marathon-limit long run is {lf['km']} km, not past {km}")
+        within(tag, held, km, mn)
+        if tag == "b-half-time":
+            if not (mn - 2 <= lh["minutes"] <= mn):
+                fails.append(f"({tag}) the time limb should hold the run at ~{mn} min, laid {lh['minutes']}")
+        elif lh["km"] < km - 0.2:
+            fails.append(f"({tag}) the run should sit at ~{km} km, laid {lh['km']}")
+        if work_min(lh) != work_min(lf):
+            fails.append(f"({tag}) the MP finish changed: {work_min(lf)} → {work_min(lh)} min")
+        if abs(trimp(free) - trimp(held)) > 1.0:
+            fails.append(f"({tag}) the week's TRIMP moved: {trimp(free)} → {trimp(held)}")
+        if not lh.get("long_max_capped") or lh.get("long_step_capped"):
+            fails.append(f"({tag}) flags: long_max_capped={lh.get('long_max_capped')} "
+                         f"long_step_capped={lh.get('long_step_capped')}")
+        if note not in (lh.get("note") or ""):
+            fails.append(f"({tag}) the note does not name the limit: {lh.get('note')!r}")
+    # (d) caution has no step cap; the race limit still holds, the week's load is kept
+    for tag, easy, mp in (("d-fast", 270, 235), ("d-slow", 375, 340)):
+        free, held = lay(easy, mp, None), lay(easy, mp, None, "half")
+        lf, lh = longest(free), longest(held)
+        detail[tag] = {"free": [lf["km"], lf["minutes"]], "held": [lh["km"], lh["minutes"]],
+                       "trimp": [trimp(free), trimp(held)]}
+        if not lf["km"] > 26.0:
+            fails.append(f"({tag}) vacuous: the caution long run is {lf['km']} km without the race")
+        within(tag, held, 26.0, 150)
+        if abs(trimp(free) - trimp(held)) > 1.0:
+            fails.append(f"({tag}) the week's TRIMP moved: {trimp(free)} → {trimp(held)}")
+        if not lh.get("long_max_capped"):
+            fails.append(f"({tag}) the longest run is not flagged long_max_capped")
+        if "half-marathon long-run limit" not in (lh.get("note") or ""):
+            fails.append(f"({tag}) the note does not name the half limit: {lh.get('note')!r}")
+    # (e) everything else is unchanged
+    for regime, cap in (("assertive", 60.0), ("caution", None)):
+        base_l = key(lay(270, 235, cap))
+        for rt in ("marathon", "custom"):
+            if key(lay(270, 235, cap, rt)) != base_l:
+                fails.append(f"(e) {regime}: race_type={rt!r} laid differently from no race type")
+    if not (E._long_run_max({}) == E._long_run_max(None) == (E.LONG_RUN_MAX_KM, E.LONG_RUN_MAX_MIN)):
+        fails.append("(e) _long_run_max defaults are not the marathon limit")
+    if E._long_cap_note(True, {}) != E._LONG_CAP_NOTE[True] or E._long_cap_note(False, {}) != E._LONG_CAP_NOTE[False]:
+        fails.append("(e) the marathon note text changed")
+    # (f) the published axis
+    base = dict(assertive=True, eff_cap=1.25, acwr_laid=1.10, clipped=False, long_cap=40.0, long_laid=25.9,
+                long_bound=False, eq_week_cap=None, eq_week_laid=None, eq_week_bound=False, eq_sess_cap=None,
+                eq_sess_laid=None, streak=None, streak_bound=False, ramp_cap=None, ctl_gain=None)
+    ax = E._week_limits(**base, long_max={"km": 26.0, "min": 140, "binds": True,
+                                          "max_km": 26.0, "max_min": 150}).get("long_max") or {}
+    if (ax.get("ceiling"), ax.get("max_km"), ax.get("headroom")) != (150, 26.0, 10):
+        fails.append(f"(f) half axis {ax}")
+    ss = [{"date": "2026-11-22", "km": 26.0, "minutes": 140, "long_max_capped": True},
+          {"date": "2026-11-18", "km": 14.0, "minutes": 86}]
+    rd, plain = E._long_max_read(ss, wk={"race_type": "half"}), E._long_max_read(ss)
+    if (rd.get("max_km"), rd.get("max_min")) != (26.0, 150) or "max_km" in plain or "max_min" in plain:
+        fails.append(f"(f) _long_max_read keys: {rd} / {plain}")
+    # (g) end to end: the stamp on the chained-race scenario
+    chain = next(sc for sc in _golden_scenarios() if sc[0] == "multi-a-chain")
+    plan = S.json.loads(_golden_build(chain[1], chain[2], chain[3]))
+    weeks = [(k, w) for k, v in plan.items() if isinstance(v, dict) and isinstance(v.get("weeks"), list)
+             for w in v["weeks"] if isinstance(w, dict)]
+    half = [(k, w) for k, w in weeks if w.get("race_type") == "half"]
+    stray = sorted({k for k, w in weeks if w.get("race_type") not in (None, "half")})
+    marathon_stamped = sorted({k for k in ("recovery1", "base1", "build1", "peak1", "taper1") if any(
+        w.get("race_type") for w in (plan.get(k) or {}).get("weeks", []))})
+    detail["stamp"] = {"half_weeks": len(half), "stray": stray, "marathon_stamped": marathon_stamped}
+    if len(half) < 4:
+        fails.append(f"(g) only {len(half)} weeks carry the half stamp")
+    if stray or marathon_stamped:
+        fails.append(f"(g) a stamp outside the half segment: {stray} {marathon_stamped}")
+    for k, w in half:
+        within(f"g-{k}", [x for x in w.get("sessions") or [] if not x.get("race")], 26.0, 150)
+    if half and not any(x.get("long_max_capped") for _, w in half for x in w.get("sessions") or []):
+        fails.append("(g) no half week has a held long run")
+    # (g, axis) every stamped week that publishes the long-run axis names the half limit on it, the
+    # week the plan starts in (laid on the straddle path from a mid-week today) included
+    axes = [(k, w.get("start"), (w.get("limits") or {}).get("long_max")) for k, w in half
+            if (w.get("limits") or {}).get("long_max")]
+    detail["axis"] = {"weeks": len(axes), "first": axes[0][1] if axes else None}
+    if not axes:
+        fails.append("(g) no half week publishes limits.long_max")
+    for k, st, ax in axes:
+        if (ax.get("ceiling"), ax.get("max_km")) != (150, 26.0):
+            fails.append(f"(g) week {st} ({k}) publishes the axis {ax.get('ceiling')} min / {ax.get('max_km')} km")
+    taper_sc = next(sc for sc in _golden_scenarios() if sc[0] == "taper")
+    tplan = S.json.loads(_golden_build(taper_sc[1], taper_sc[2], "assertive"))
+    tax = [(w.get("start"), (w.get("limits") or {}).get("long_max")) for v in tplan.values()
+           if isinstance(v, dict) and isinstance(v.get("weeks"), list) for w in v["weeks"]
+           if isinstance(w, dict) and w.get("race_type") == "half" and (w.get("limits") or {}).get("long_max")]
+    detail["axis_taper"] = len(tax)
+    if not tax or any((a.get("ceiling"), a.get("max_km")) != (150, 26.0) for _, a in tax):
+        fails.append(f"(g) the half taper scenario's published axis: {tax}")
+
+    LIM_BY_RACE = {"half": (26.0, 150), "10k": (22.0, 120), "5k": (20.0, 105)}
+    # the helpers for (h)-(l): a caution (long_km_cap None) or assertive lay of one week
+    qs = {"none": [],
+          "tempo": [{"component": "ssmax", "frac": 0.06, "kind": "tempo", "label": "tempo",
+                     "structure": "continuous", "zone": "threshold"}],
+          "mp": [{"kind": "long_mp", "zone": "marathon", "frac": 0.10, "attach": "long",
+                  "label": "mp long", "component": "resilience"}],
+          "int+mp": [{"component": "vo2max", "frac": 0.12, "kind": "interval", "label": "VO2", "rec_min": 2,
+                      "rep_min": 3, "rot": 2, "structure": "intervals", "zone": "interval"},
+                     {"kind": "long_mp", "zone": "marathon", "frac": 0.085, "attach": "long",
+                      "label": "mp long", "component": "resilience"}]}
+
+    def lay2(km, runs, easy, cap, race, qn):
+        w = {"wk": 1, "km": km, "runs": runs, "phase": "base", "role": "build", "strides": 0, "long": 20,
+             "quality": [dict(q) for q in qs[qn]]}
+        if race:
+            w["race_type"] = race
+        zones = {"easy": easy, "easy_top": easy, "marathon": easy - 35, "threshold": easy - 65,
+                 "interval": easy - 95}
+        budget = float(km) * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
+        return E._distribute_week(w, mon, budget, easy, zones, long_km_cap=cap)[0]
+
+    runs_of = lambda ss: [x for x in ss if x["kind"] in ("easy", "long", "long_mp")]
+    longrun = lambda ss: max(runs_of(ss), key=lambda x: x["km"])
+    shed_of = lambda ss: max([x.get("limit_shed_km") or 0.0 for x in ss] or [0.0])
+    runkm = lambda ss: round(sum(x["km"] for x in ss if x["kind"] != "rest" and x.get("km")), 1)
+    # (h) caution: every easy run is held at the limit and says so; the long run already sits at the limit
+    # or at its share ceiling, so the easy runs' surplus has nowhere to go and is shed, and the week says
+    # how much (`limit_shed_km`) rather than laying a silent lighter week
+    lim_note = {"half": "half-marathon long-run limit", "10k": "10 km long-run limit", "5k": "5 km long-run limit"}
+    for tag, km, runs, easy, race, qn in (("h-light", 55, 4, 450, "10k", "tempo"), ("h-heavy", 85, 3, 300, "5k", "none")):
+        free, held = lay2(km, runs, easy, None, None, qn), lay2(km, runs, easy, None, race, qn)
+        lk, lm = LIM_BY_RACE[race]
+        fr = runs_of(free)
+        detail[tag] = {"free": [(x["kind"], x["km"], x["minutes"]) for x in free],
+                       "held": [(x["kind"], x["km"], x["minutes"]) for x in held], "shed": shed_of(held)}
+        if not any(x["km"] > lk or x["minutes"] > lm for x in fr if x["kind"] == "easy"):
+            fails.append(f"({tag}) vacuous: no easy run passes the {race} limit without the race")
+        within(tag, held, lk, lm)
+        cut = [x for x, y in zip(held, free) if x["kind"] == "easy" and (y["km"] > lk or y["minutes"] > lm)]
+        if not cut or any(not x.get("long_max_capped") or lim_note[race] not in (x.get("note") or "") for x in cut):
+            fails.append(f"({tag}) an easy run the limit cut is not flagged and named: {cut}")
+        gap = round(runkm(free) - runkm(held), 1)
+        if not shed_of(held) or abs(shed_of(held) - gap) > 1.0:
+            fails.append(f"({tag}) limit_shed_km {shed_of(held)} does not match the km held back ({gap})")
+        if tag == "h-light":
+            lf_run, lh_run = [x for x in free if x["kind"] == "long"][0], [x for x in held if x["kind"] == "long"][0]
+            if (lh_run["km"], lh_run["minutes"]) != (lf_run["km"], lf_run["minutes"]) or lh_run.get("long_max_capped"):
+                fails.append(f"({tag}) the long run under the limit changed or reads held: {lf_run} -> {lh_run}")
+            if not 1.5 <= shed_of(held) <= 3.5:
+                fails.append(f"({tag}) limit_shed_km {shed_of(held)} is not in [1.5, 3.5]")
+        else:
+            lh_run = [x for x in held if x["kind"] == "long"][0]
+            if not lh_run.get("long_max_capped"):
+                fails.append(f"({tag}) the long run at the limit is not flagged long_max_capped: {lh_run}")
+        if shed_of(free):
+            fails.append(f"({tag}) the free lay carries limit_shed_km {shed_of(free)}")
+    # (i) caution, one run carrying the whole easy budget (runs=1, or a quality session and a single slot)
+    for tag, km, runs, easy, race, qn in (("i-one-run", 45, 1, 270, "10k", "none"),
+                                          ("i-quality", 60, 2, 270, "10k", "tempo")):
+        free, held = lay2(km, runs, easy, None, None, qn), lay2(km, runs, easy, None, race, qn)
+        lk, lm = LIM_BY_RACE[race]
+        ln = [x for x in held if x["kind"] == "long"][0]
+        detail[tag] = {"free": longrun(free)["km"], "held": [ln["km"], ln["minutes"]], "shed": shed_of(held)}
+        if not longrun(free)["km"] > lk:
+            fails.append(f"({tag}) vacuous: the free long run is {longrun(free)['km']} km")
+        within(tag, held, lk, lm)
+        if not ln.get("long_max_capped") or not shed_of(held) >= 0.5:
+            fails.append(f"({tag}) the held run is not flagged or does not say what was shed: {ln}")
+    # (j) caution, an easy long run: the rounding guard holds the published km to the race limit
+    for tag, km, runs, easy, race in (("j-half", 61, 1, 251, "half"), ("j-10k", 61, 1, 250, "10k"),
+                                      ("j-5k", 61, 1, 251, "5k")):   # unguarded, these publish 26.1 / 22.1 / 20.1
+        held = lay2(km, runs, easy, None, race, "none")
+        lk, lm = LIM_BY_RACE[race]
+        detail[tag] = [(x["kind"], x["km"], x["minutes"]) for x in held]
+        within(tag, held, lk, lm)
+    # (k) the MP long run steps down to the race's own limit when another cap sized it (assertive), and in caution
+    for tag, race, easy, km, runs, cap in (("k-5k-step", "5k", 255, 60, 3, 19.97), ("k-10k-step", "10k", 255, 70, 3, 21.97),
+                                           ("k-5k-caution", "5k", 255, 60, 3, None)):
+        lk, lm = LIM_BY_RACE[race]
+        free = lay2(km, runs, easy, 60.0 if cap is None else cap, None, "mp")
+        held = lay2(km, runs, easy, cap, race, "mp")
+        mpl = [x for x in held if x["kind"] == "long_mp"]
+        detail[tag] = [(x["kind"], x["km"], x["minutes"]) for x in held]
+        if not mpl:
+            fails.append(f"({tag}) vacuous: no MP long run laid")
+        within(tag, held, lk, lm)
+    # (l) the held flag sees a run that sits a rounding below the limit, on a shorter race's week
+    for tag, race, easy, km, runs in (("l-half", "half", 270, 95, 6), ("l-10k", "10k", 300, 80, 3),
+                                      ("l-5k", "5k", 270, 70, 3)):
+        lk, lm = LIM_BY_RACE[race]
+        free, held = lay2(km, runs, easy, 60.0, None, "int+mp"), lay2(km, runs, easy, 60.0, race, "int+mp")
+        lf, lh = longrun(free), longrun(held)
+        detail[tag] = {"free": lf["km"], "held": [lh["km"], lh["minutes"]], "flag": lh.get("long_max_capped")}
+        if not (lf["km"] > lk and lh["km"] < lk):
+            fails.append(f"({tag}) vacuous: free {lf['km']} km, held {lh['km']} km against {lk}")
+        if not lh.get("long_max_capped"):
+            fails.append(f"({tag}) the held long run ({lh['km']} km of {lk}) is not flagged long_max_capped")
+    # (n) assertive: an easy run is held to the limit's minutes, not the marathon limit's
+    n_free = lay2(200, 2, 450, 60.0, None, "mp")
+    n_held = lay2(200, 2, 450, 60.0, "5k", "mp")
+    detail["n-short"] = [(x["kind"], x["km"], x["minutes"]) for x in n_held][:2]
+    if not max(x["minutes"] for x in n_free if x["kind"] == "easy") > 105:
+        fails.append("(n) vacuous: the free lay has no easy run past 105 min")
+    within("n-short", [x for x in n_held if x["kind"] == "easy"], 20.0, 105)
+
+    # (p) assertive, an away week: the easy runs take the limit's minutes whatever cap is in force (§PRO9's
+    # step sits between the limit's easy-pace distance and the folded km, and the relaxation reads it)
+    p_wk = {"wk": 1, "km": 100, "runs": 4, "long": 40, "strides": 0, "phase": "build", "role": "build", "race_type": "10k",
+            "quality": [dict(q) for q in qs["int+mp"]]}
+    p_z = {"easy": 345, "easy_top": 345, "marathon": 310, "threshold": 280, "interval": 250}
+    p_ss = E._distribute_week(p_wk, mon, 100.0 * (345 / 60.0) * E.EASY_TRIMP_PER_MIN, 345, p_z, long_km_cap=21.6,
+                              days_override=[2, 3, 4, 6], av_blocked=[0, 1, 5])[0]
+    detail["p-away"] = [(x["kind"], x["km"], x["minutes"]) for x in p_ss]
+    if not [x for x in p_ss if x["kind"] == "easy" and x["km"] > 20.0]:
+        fails.append("(p) vacuous: no easy run near the 10 km limit's distance")
+    within("p-away", [x for x in p_ss if x["kind"] == "easy"], 22.0, 120)
+
+    # (m) the stamp walks the chain of races: pure, on phase lists
+    def ph(*items):
+        out = []
+        for it in items:
+            d = {"kind": it[0], "weeks": it[2] if len(it) > 2 else 4}
+            if len(it) > 1 and it[1]:
+                d["type"] = it[1]
+            out.append(d)
+        return out
+
+    pure = (("P1", ph(("rebase",), ("base",), ("build",), ("peak",), ("taper", "half")), 1, "half"),
+            ("P2a", ph(("base",), ("build",), ("taper", "half"), ("recovery",), ("bridge", None, 3), ("peak", None, 2),
+                       ("taper", "marathon")), 0, ""),
+            ("P2b", ph(("base",), ("build",), ("taper", "half"), ("recovery",), ("bridge", None, 3), ("peak", None, 2),
+                       ("taper", "marathon")), 3, ""),
+            ("P3", ph(("base",), ("build",), ("peak",), ("taper", "10k"), ("recovery",), ("bridge",),
+                      ("taper", "half")), 0, "half"),
+            ("P4a", ph(("base",), ("build",), ("peak",), ("taper", "half"), ("recovery",), ("base",), ("build",),
+                       ("peak",), ("taper", "marathon")), 0, "half"),
+            ("P4b", ph(("base",), ("build",), ("peak",), ("taper", "half"), ("recovery",), ("base",), ("build",),
+                       ("peak",), ("taper", "marathon")), 4, ""),
+            ("P5", ph(("base",), ("build",), ("taper", "5k"), ("recovery",), ("bridge",), ("taper", "10k"),
+                      ("recovery",), ("base",), ("build",), ("taper", "marathon")), 0, "10k"),
+            ("P6", ph(("base",), ("taper", "custom")), 0, ""),
+            ("P7", ph(("base",), ("taper", "half"), ("recovery",), ("base", None, 0), ("bridge",),
+                      ("taper", "marathon")), 0, ""),
+            # a subordinate race gets the bridge however long its runway: a bridge as long as a cycle
+            # is its own build, so the half before it keeps its limit and the bridge carries the next
+            # races' (P8); a short one runs on from the half's build (P9)
+            ("P8a", ph(("base",), ("build",), ("peak",), ("taper", "half"), ("recovery",), ("bridge", None, 15),
+                       ("taper", "10k"), ("recovery",), ("taper", "marathon")), 0, "half"),
+            ("P8b", ph(("base",), ("build",), ("peak",), ("taper", "half"), ("recovery",), ("bridge", None, 15),
+                       ("taper", "10k"), ("recovery",), ("taper", "marathon")), 5, ""),
+            ("P9", ph(("base",), ("build",), ("peak",), ("taper", "half"), ("recovery",), ("bridge", None, 3),
+                      ("peak", None, 2), ("taper", "marathon")), 0, ""))
+    for tag, phases, i, want in pure:
+        got = E._lrdist_race_type(phases, i)
+        if got != want:
+            fails.append(f"(m-{tag}) _lrdist_race_type(.., {i}) = {got!r}, want {want!r}")
+
+    # (m) end to end: a half whose build is also the marathon's build keeps the marathon limit
+    def chain_fx(half_days, marathon_days):
+        def fx(db, today):
+            db.execute("DELETE FROM objectives")
+            for typ, label, days in (("half", "Chain Half", half_days), ("marathon", "Chain Marathon", marathon_days)):
+                db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) "
+                           "VALUES (?,?,?,NULL,'A','upcoming','2026-01-01T00:00:00+00:00')",
+                           (typ, label, (today + S.timedelta(days=days)).isoformat()))
+        return fx
+    for tag, hd, md in (("m-sub", 98, 119), ("m-gap", 84, 126)):
+        cp = S.json.loads(_golden_build(dict(), chain_fx(hd, md), "assertive"))
+        cw = [w for v in cp.values() if isinstance(v, dict) and isinstance(v.get("weeks"), list)
+              for w in v["weeks"] if isinstance(w, dict)]
+        half_day = (S._date(GOLDEN_TODAY) + S.timedelta(days=hd)).isoformat()
+        stamped = sorted({w.get("race_type") for w in cw if w.get("race_type")})
+        pre = [x["km"] for w in cw if (w.get("start") or "") < half_day
+               for x in w.get("sessions") or [] if not x.get("race") and x.get("km")]
+        detail[tag] = {"stamped": stamped, "longest_before_half": max(pre or [0.0])}
+        if stamped:
+            fails.append(f"({tag}) weeks of a chain whose later race is a marathon carry a stamp: {stamped}")
+        if not max(pre or [0.0]) > 26.0:
+            fails.append(f"({tag}) vacuous: the longest run before the half is {max(pre or [0.0])} km, "
+                         f"not past the half limit")
+
+    # (o) a caution week says what the limit held back, full week and straddling week alike
+    zq = {"easy_top": 270, "easy": 270, "marathon": 235, "threshold": 205, "interval": 175}
+    for tag, today_ in (("o-full", None), ("o-straddle", mon + S.timedelta(days=2))):
+        for rt in (None, "5k"):
+            shape = [dict(w, **({"race_type": rt} if rt else {})) for w in E.base_shape(3, 90, runs=3)]
+            wks, _ = E.generate_block(shape, mon, 100.0, 95.0, 270, zones=zq, today=today_, regime="caution")
+            mism = [(w["start"], w.get("limit_shed_km"), shed_of(w["sessions"])) for w in wks
+                    if (w.get("limit_shed_km") or 0.0) != shed_of(w["sessions"])]
+            n_shed = sum(1 for w in wks if shed_of(w["sessions"]))
+            detail[f"{tag}-{rt}"] = {"weeks": [w.get("limit_shed_km") for w in wks]}
+            if rt and n_shed < 2:
+                fails.append(f"({tag}) vacuous: only {n_shed} weeks shed")
+            if not rt and n_shed:
+                fails.append(f"({tag}) a week with no race carries limit_shed_km")
+            if mism:
+                fails.append(f"({tag}) the week's limit_shed_km differs from its sessions' marker: {mism}")
+    return _st("det", "long-run-by-race",
+               "§LRDIST — the long-run limit follows the goal race: half 26 km / 2 h 30, 10 km 22 km / 2 h, "
+               "5 km 20 km / 1 h 45, in both regimes, week load kept or the shed said; marathon and race-less weeks "
+               "unchanged; the stamp walks the chain of races",
+               passed=not fails, expect="each limit held and flagged, load kept or shed said, other plans identical",
                got={"violations": fails or "none", **detail})
 
 
@@ -24188,7 +24538,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_doubles_log(), lambda: _stc_dedup(db),
                  lambda: _stc_local_delete(), lambda: _stc_settings(), lambda: _stc_secrets(), lambda: _stc_copy_posture(db),
                  lambda: _stc_multi_a_chain(),
-                 lambda: _stc_periodize_chain(), lambda: _stc_taper_length(), lambda: _stc_long_run_max(),
+                 lambda: _stc_periodize_chain(), lambda: _stc_taper_length(), lambda: _stc_long_run_max(), lambda: _stc_long_run_by_race(),
                  lambda: _stc_race_day_landing(),
                  lambda: _stc_race_session(),   # §RACE
                  lambda: _stc_tuneup_session(),  # §TT2

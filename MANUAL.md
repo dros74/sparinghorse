@@ -458,13 +458,23 @@ Impellizzeri et al. 2020 on its conceptual problems, and Frandsen et al. 2025, w
 injury in runners. Fitness gain per week cites Friel and Couzens; impact load cites Davis and the fitted
 replay of the calibration athlete's 1,078 runs. Weeks near the ceiling follows the 3:1 periodisation
 convention and has no named source yet. It is a read, not a probability: the app never prints an injury
-percentage, because one runner's history cannot calibrate one. The long-run limit is an absolute ceiling on any single run
-in the assertive plan: 35 km or 3 h 30 min at the run's own planned pace, whichever comes first. Its sources
-are Fokkema et al. 2020 and Knopp et al. 2024 (no further gain from a longest run past about 35 km) and Hunter
-et al. 2019 (slower running puts more steps into each kilometre); the 3 h 30 min is a judgement inside the
-coaching range, since no study separates time on feet from distance. The kilometres the limit holds back stay
-on the week's easy runs, so the week's load does not change, and the week card shows a "long run at its limit"
-badge. It does not size the week, so it never appears as the limit that holds it. In a race week the long-run step reads the
+percentage, because one runner's history cannot calibrate one. The long-run limit is an absolute ceiling on any single run and follows the race the week builds toward: for a
+marathon (also a custom race and weeks with no race) 35 km or 3 h 30 min at the run's own planned pace, whichever
+comes first; for a half marathon 26 km or 2 h 30 min; for a 10 km 22 km or 2 h; for a 5 km 20 km or 1 h 45 min.
+The marathon limit holds in the assertive plan only; the shorter races' limits hold in both plans. The marathon
+sources are Fokkema et al. 2020 and Knopp et al. 2024 (no further gain from a longest run past about 35 km) and
+Hunter et al. 2019 (slower running puts more steps into each kilometre); the 3 h 30 min is a judgement inside the
+coaching range, since no study separates time on feet from distance. The half marathon's 26 km follows Fokkema et
+al. 2020, who followed 556 half-marathoners: a longest run over 21 km went with a finish about 4 minutes faster
+than one of 15 to 21 km, with no more injuries; that band is open-ended, so 26 km is a judgement above the 21 km
+line. Its 2 h 30 min is Daniels' cap on any long run (150 minutes or 25 % of the week, whichever is less). We
+found no study that measured the 10 km or the 5 km; those limits are judgements set on the generous side. Only the
+marathon's 35 km rests on observational studies. A shorter race's weeks keep the marathon's limit when a later
+marathon has no build of its own (a few weeks between the races). In the assertive plan the kilometres the limit
+holds back stay on the week's easy runs, so the week's load does not change, and the week card shows a "long run
+at its limit" badge. The conservative plan holds the long run and every easy run to a shorter race's limit and adds no run day, so what
+the runs cannot carry is held back and the week shows a "runs at the long-run limit" chip with the kilometres
+held. It does not size the week, so it never appears as the limit that holds it. In a race week the long-run step reads the
 longest *training* bout; the race distance is the goal, not a step. The conservative regime lists only the
 load ratio: its biomechanical governors are dormant there. Today carries the same binding limit under the
 why-line.

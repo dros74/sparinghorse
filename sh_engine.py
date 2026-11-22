@@ -52,7 +52,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.91.1"
+ENGINE_VERSION = "0.92.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -1559,6 +1559,58 @@ LONG_RUN_STEP_WINDOW = 4    # trailing weeks whose longest run sets the progress
 # ever lowers that ceiling, on the same assertive-only path (caution has no long-run cap at all).
 LONG_RUN_MAX_KM = 35.0
 LONG_RUN_MAX_MIN = 210
+# §LRDIST (SH-143) — the long-run limit follows the race the week builds toward. 35 km / 3 h 30 above is
+# a marathon number, and the base, build and peak shapers size a week from fitness, not from the race,
+# so a half or 10 km road grew its long run toward 35 km as a marathon road does. HALF 26 km: Fokkema
+# et al. 2020 (556 half-marathoners: a longest run over 21 km went with a finish 3.9 min faster than one
+# of 15–21 km, less decline in pace, and no more injuries); the study's top band is open-ended, so the
+# study does not say where the gain stops, and 26 km is a judgement above its 21 km line. TIME 2 h 30
+# min: Daniels' cap on any long run. 10 KM 22 km or 2 h and 5 KM 20 km or 1 h 45: no outcome study;
+# judgements, set on the generous side so this limit does not hold back a runner the other ceilings
+# allow. A week with no shorter race ahead (marathon, custom, no race, or a shorter race whose build
+# runs on into a marathon) carries no `race_type` and keeps the marathon limit, so its plan is
+# unchanged. As §LRMAX, the kilometres a held run loses go to the week's easy runs; caution adds no
+# run day, so when its easy runs reach the limit and the long run is at the limit or its share
+# ceiling, a caution week sheds the rest and says how much (`limit_shed_km`).
+LONG_RUN_MAX_BY_RACE = {"half": (26.0, 150), "10k": (22.0, 120), "5k": (20.0, 105)}
+_LRDIST_NAME = {"half": "half-marathon", "10k": "10 km", "5k": "5 km"}
+
+
+def _long_run_max(wk=None):
+    """§LRDIST — (km, minutes): the long-run limit of the race `wk` builds toward; the marathon limit
+    for any other week. Reads the module constants at call time (selftests patch them)."""
+    t = str((wk or {}).get("race_type") or "").lower() if isinstance(wk, dict) else ""
+    return LONG_RUN_MAX_BY_RACE.get(t, (LONG_RUN_MAX_KM, LONG_RUN_MAX_MIN))
+
+
+def _lrdist_race_type(phases, i):
+    """§LRDIST — the race whose long-run limit holds the weeks of `phases[i]`; "" = the marathon limit.
+    A segment builds toward the race its taper freshens for, AND toward every later race that has no
+    build of its own: a segment after a taper with no `base` phase and fewer than
+    CHAIN_FULL_CYCLE_MIN_WEEKS weeks of bridge and peak (§CHAIN2's short bridge, a few weeks between
+    races) runs on this segment's fitness, so this build is that race's build too. A segment with a base,
+    or a bridge long enough to be a build (a subordinate race always gets the bridge, however long its
+    runway), is its own: the walk stops there. Of the races met, the most generous limit holds (a
+    marathon or custom race among them ⇒ "", the marathon limit, no stamp)."""
+    met, j = [], i
+    while True:
+        t = next((k for k in range(j, len(phases)) if phases[k].get("kind") == "taper"), None)
+        if t is None:
+            break
+        met.append(str(phases[t].get("type") or "").lower())
+        nxt = next((k for k in range(t + 1, len(phases)) if phases[k].get("kind") == "taper"), None)
+        if nxt is None:
+            break
+        _seg = phases[t + 1:nxt]
+        if (any(p.get("kind") == "base" and (p.get("weeks") or 0) > 0 for p in _seg)
+                or sum((p.get("weeks") or 0) for p in _seg if p.get("kind") in ("bridge", "peak", "build"))
+                >= CHAIN_FULL_CYCLE_MIN_WEEKS):
+            break
+        j = t + 1
+    if not met or any(m not in LONG_RUN_MAX_BY_RACE for m in met):
+        return ""
+    return max(met, key=lambda m: LONG_RUN_MAX_BY_RACE[m])
+
 
 # §PRO21 — the long run has to BE the long run. Every long-run constant above this line is a CEILING
 # (LONG_RUN_MAX_FRAC/BASE_LONG_FRAC = the Daniels/Hansons share cap; LONG_RUN_STEP_CAP = the Aarhus
@@ -2504,7 +2556,7 @@ def _carve_threshold(spec, sessions, day_trimps, start_monday, week_trimp, long_
         out["trimp"] = day_tr
         out["component"] = spec.get("component") or COMPONENT_BY_KIND.get(spec["kind"])
         out["rot"] = spec["rot"]               # §ROT — `_bout_eq_km` and `_uncarve` read it
-        for k in ("rest_gated", "rest_shed_km"):   # a week-level marker riding this run stays on it
+        for k in ("rest_gated", "rest_shed_km", "limit_shed_km"):   # a week-level marker riding this run stays on it
             if k in target:
                 out[k] = target[k]
         return out
@@ -2550,7 +2602,7 @@ def _uncarve(sess, easy_pace_sec, strides=0):
            "minutes": mins, "trimp": tr, "pace_zone": f"{fmt_pace(easy_pace_sec)}/km easy", "note": note}
     if strides:
         out["strides"] = strides
-    for k in ("rest_gated", "rest_shed_km"):
+    for k in ("rest_gated", "rest_shed_km", "limit_shed_km"):
         if k in sess:
             out[k] = sess[k]
     return out
@@ -2582,17 +2634,30 @@ def _displaced_strides(wk, sessions):
     return 0 if any(x.get("strides") for x in sessions) else int(wk.get("strides") or 0)
 
 
-def _at_long_max(sess, cap_km):
+def _at_long_max(sess, cap_km, max_min=None, tol_km=0.15):
     """§LRMAX — the published long run sits AT the limit (within the rounding of its whole minutes):
     the limit held it, whether the share clip cut it down or §SHARE's raise to the ladder stopped
-    there. Without this a run raised to the limit and no further read as not held."""
-    return (sess.get("km") or 0.0) >= cap_km - 0.15 or (sess.get("minutes") or 0) >= LONG_RUN_MAX_MIN - 1
+    there. Without this a run raised to the limit and no further read as not held. `tol_km` (§LRDIST)
+    widens the km test to one easy minute and the roundings on a shorter race's week; a marathon week
+    keeps 0.15."""
+    return (sess.get("km") or 0.0) >= cap_km - tol_km or (sess.get("minutes") or 0) >= (LONG_RUN_MAX_MIN if max_min is None else max_min) - 1
 
 
 # The long run's note when a ceiling clipped it: §PRO9's step, or §LRMAX's absolute limit.
 _LONG_CAP_NOTE = {False: " — held to the +10% long-run progression cap (trailing-4wk)",
                   True: f" — held to the long-run limit ({LONG_RUN_MAX_KM:g} km or "
                         f"{LONG_RUN_MAX_MIN // 60} h {LONG_RUN_MAX_MIN % 60:02d} min, the shorter)"}
+
+
+def _long_cap_note(max_bound, wk=None):
+    """The long run's held note: §PRO9's step, or the long-run limit THIS week's race sets (§LRDIST).
+    A marathon or race-less week reads exactly as §LRMAX's note always did."""
+    if not max_bound:
+        return _LONG_CAP_NOTE[False]
+    km, mn = _long_run_max(wk)
+    t = str((wk or {}).get("race_type") or "").lower()
+    pre = f"{_LRDIST_NAME[t]} " if t in LONG_RUN_MAX_BY_RACE else ""
+    return f" — held to the {pre}long-run limit ({km:g} km or {mn // 60} h {mn % 60:02d} min, the shorter)"
 
 
 def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, days_override=None,
@@ -2746,12 +2811,22 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # the guards below hold to the cap, never passes the minutes either.
     long_max_bound = False
     _step_cap_in = long_km_cap        # the caller's cap: a §REST2 re-lay folds the limit in again itself
+    _lr_km, _lr_min = _long_run_max(wk)
+    _race_lim = (_lr_km, _lr_min) != (LONG_RUN_MAX_KM, LONG_RUN_MAX_MIN)   # §LRDIST — a shorter race's week
     if long_km_cap:
         _mp_min = max(1, round(mp_work / _per)) if long_q else 0
-        _max_km = math.floor(10 * min(LONG_RUN_MAX_KM, mp_km + max(0.0, LONG_RUN_MAX_MIN - _mp_min)
+        _max_km = math.floor(10 * min(_lr_km, mp_km + max(0.0, _lr_min - _mp_min)
                                       * 60.0 / easy_pace_sec)) / 10
         if _max_km < long_km_cap:
             long_km_cap, long_max_bound = _max_km, True
+    # §LRDIST — caution has no `long_km_cap`, so the fold above never runs there; a shorter race's limit
+    # still holds, in km at this run's paces as above. Marathon or no race ⇒ None ⇒ caution unchanged.
+    _race_cap_km = None
+    if not long_km_cap and (_lr_km, _lr_min) != (LONG_RUN_MAX_KM, LONG_RUN_MAX_MIN):
+        _mp_min_r = max(1, round(mp_work / _per)) if long_q else 0
+        _race_cap_km = math.floor(10 * min(_lr_km, mp_km + max(0.0, _lr_min - _mp_min_r)
+                                           * 60.0 / easy_pace_sec)) / 10
+    _race_held = False
     # §SHARE (0.60.6) — THE SHARE CEILING IS A FRACTION OF THE WEEK'S KM, AS ITS CONSTANT SAYS. `long_w`
     # is a share of the EASY budget, which on a quality week is the week less its hard sessions, so
     # bounding it at LONG_RUN_MAX_FRAC held the long run to 30 % of the easy km — 23 % of my 57-km base
@@ -2845,6 +2920,10 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     long_step_capped = False
     cap_short_trimp = None
     _gate_blocked = False                          # §REST — did the spacing gate refuse a day?
+    if _race_cap_km is not None and easy_budget > 0 and n_short > 0:     # §LRDIST — caution
+        _w_race = (max(0.0, _race_cap_km - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN) / easy_budget
+        if _w_race < long_w:
+            long_w, _race_held = _w_race, True
     if long_km_cap and easy_budget > 0 and n_short > 0:
         base_cap_km = max(0.0, long_km_cap - mp_km)
         w_cap = (base_cap_km * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN) / easy_budget
@@ -2869,10 +2948,13 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         # shorter — not fewer bigger) so the weekly total still lands. `cap_short_trimp` = an easy run
         # at exactly the cap distance; the easy loop hard-clamps each short to it as the final guarantee.
         cap_short_trimp = long_km_cap * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
-        if long_max_bound:
+        if long_max_bound or _race_lim:
             # §LRMAX — the folded cap is in km at the LONG run's paces (its MP finish is faster), so an
             # easy run at that distance would run longer than the limit; hold the shorts to its minutes.
-            cap_short_trimp = min(cap_short_trimp, LONG_RUN_MAX_MIN * EASY_TRIMP_PER_MIN)
+            # §LRDIST — on a shorter race's week whatever cap is in force: §PRO9's step can sit between
+            # the limit's easy-pace distance and the folded km, and the §PRO21 relaxation below reads
+            # this value as its ceiling (an easy run at 122 min past a 2 h limit). Marathon: unchanged.
+            cap_short_trimp = min(cap_short_trimp, _lr_min * EASY_TRIMP_PER_MIN)
         # §PRO21 — the §PRO9 clamp above bounds the shorts at the LONG RUN'S OWN CEILING, so on a week
         # whose budget reaches that ceiling every day lands on the same number and the long run stops
         # being one (see LONG_RUN_EASY_FRAC). Bound each short at a fraction of the long run ACTUALLY
@@ -3031,6 +3113,20 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         long_only_cap_tr = max(0.0, long_km_cap - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
         if long_only_cap_tr < easy_budget:
             long_step_capped = True
+    _race_shed = False                                                   # §LRDIST — caution laid less
+    if _race_cap_km is not None:                                         # §LRDIST — caution
+        _race_long_tr = max(0.0, _race_cap_km - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
+        if n_short == 0 and long_idx in easy_slots:
+            if _race_long_tr < easy_budget:
+                long_only_cap_tr, _race_held, _race_shed = _race_long_tr, True, True
+        # An easy run may not pass the limit either, held long run or not: the limit is on any single
+        # run. There is nowhere to move what the easy runs lose: §PRO21's floor keeps the long run the
+        # week's longest up to its share ceiling, so when an easy run reaches the limit the long run
+        # already sits at the limit or at that ceiling. Caution adds no run day, so the surplus is shed
+        # and the week says how much (`limit_shed_km`), never a silent lighter week.
+        cap_short_trimp = min(_lr_km * easy_pace_sec / 60.0, _lr_min) * EASY_TRIMP_PER_MIN
+        if n_short > 0 and easy_budget > 0 and easy_budget * (1 - long_w) > n_short * cap_short_trimp + 1e-9:
+            _race_shed = True
     # §PRO24 — the short easies take LADDER shares of their budget instead of 1/n_short each.
     # Computed HERE, after §JR has finished shedding, so the ladder is laid over the slots that
     # actually survive (`easy_slots` and `n_short` are kept in step by the shed loop above).
@@ -3043,7 +3139,8 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     #   · not CAUTION. Every other lever in this function is assertive-only for the same reason, and
     #     the caution baseline is the byte-identity guard the whole accelerator is measured against.
     #     Reaching caution ALSO broke it in a way worth recording: caution has no `long_km_cap`, so it
-    #     has no `cap_short_trimp` either — nothing clamps the shorts — and the ladder's head rose
+    #     had no `cap_short_trimp` either (§LRDIST now sets one on a shorter race's week, the race's
+    #     limit, not the long run's size) — nothing clamped the shorts — and the ladder's head rose
     #     ABOVE the long run on four base weeks, re-opening the exact defect §PRO21 exists to prevent
     #     (det/long-run-identity + det/building-load-integrity both caught it).
     # Default OFF so every det that calls this directly keeps its pre-§PRO24 output, and the flag is
@@ -3119,15 +3216,26 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         _heavy = [days[s] for s in q_by_slot] + [days[long_idx], days[long_idx] - 7]
         strides_slot = max(_s_cand,
                            key=lambda i: (min(abs(days[i] - h) for h in _heavy), days[i]))
+    _lim_km = long_km_cap if long_max_bound else _race_cap_km     # §LRDIST — the limit the MP lay steps down to
+    # §LRDIST — on a shorter race's week the MP lay steps down to the race's own limit even when another
+    # cap sized the run (§PRO9's step a hair under it: 19.97 published 20.1 past a 20 km limit). A
+    # marathon week keeps the old rule, byte-identical. The held flag tolerates one easy minute in km and
+    # the 0.1 km roundings: the lay moves in whole minutes, so a held run can sit that far under the
+    # limit (0.3 km at 5:00/km, measured; a marathon week keeps its 0.15).
+    _mp_lim = _lim_km if (long_max_bound or _race_held) else (_lr_km if _race_lim else None)
+    _held_tol = 60.0 / easy_pace_sec + 0.15 if _race_lim else 0.15
     for i in easy_slots:
         is_long = (i == long_idx)
         if is_long:
             tr = round(easy_budget * (long_w if n_short else 1.0), 1)
             if long_only_cap_tr is not None:             # §PRO9 — hold the ceiling on a collapsed week
                 tr = min(tr, round(long_only_cap_tr, 1))
-        else:
+        _short_held = False                              # §LRDIST — caution: the race's limit cut this easy run
+        if not is_long:
             tr = round(easy_budget * (1 - long_w) * short_w.get(i, 1.0 / n_short), 1) if n_short else 0.0
             if cap_short_trimp is not None:              # §PRO9 — a short easy may never exceed the cap
+                # cut, or pegged exactly at the limit by the ladder's water-fill: either way the limit holds it
+                _short_held = _race_cap_km is not None and tr >= round(cap_short_trimp, 1) - 1e-9
                 tr = min(tr, round(cap_short_trimp, 1))
         date = (start_monday + timedelta(days=days[i])).isoformat()
         if is_long and long_q:                          # marathon-pace finish on the long run
@@ -3136,14 +3244,16 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
             # publish 0.1 km or a minute past the limit that sized it; step the base down a minute at a
             # time until the published run holds the limit, as §PRO21 does for the easy long run below.
             # Only when the limit is the cap in force: §PRO9's step keeps its own lay unchanged.
-            while (long_max_bound and tr > EASY_TRIMP_PER_MIN
-                   and (sess["km"] > long_km_cap + 1e-9 or sess["minutes"] > LONG_RUN_MAX_MIN)):
+            while (_mp_lim is not None and tr > EASY_TRIMP_PER_MIN
+                   and (sess["km"] > _mp_lim + 1e-9 or sess["minutes"] > _lr_min)):
                 tr = round(tr - EASY_TRIMP_PER_MIN, 1)
                 sess = _build_long_mp(date, tr, mp_work, long_q, zones, easy_pace_sec)
-            _held = long_step_capped or (long_max_bound and _at_long_max(sess, long_km_cap))
-            if _held:                                   # §PRO9 / §LRMAX — tell the truth about the cap
-                sess["note"] += _LONG_CAP_NOTE[long_max_bound]
-                sess["long_max_capped" if long_max_bound else "long_step_capped"] = True
+            _held = long_step_capped or _race_held or (long_max_bound and _at_long_max(sess, long_km_cap, _lr_min,
+                                                                                         _held_tol))
+            if _held:                                   # §PRO9 / §LRMAX / §LRDIST — tell the truth about the cap
+                _mx = long_max_bound or _race_held
+                sess["note"] += _long_cap_note(_mx, wk)
+                sess["long_max_capped" if _mx else "long_step_capped"] = True
             sessions.append(sess)
             day_trimps[date] = day_trimps.get(date, 0.0) + sess["trimp"]
             continue
@@ -3167,7 +3277,7 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         # sweep: pace 330, cap 8.1, published 8.2). Each slot steps down against ITS OWN cap — the
         # long slot against long_km_cap, a short against whatever cap_short_trimp is (the §PRO9
         # ceiling, the shape cap, or the §PRO21 relaxed value — never above the ceiling by build).
-        _guard_km = (long_km_cap if is_long else
+        _guard_km = ((long_km_cap or _race_cap_km) if is_long else
                      (cap_short_trimp / EASY_TRIMP_PER_MIN * 60.0 / easy_pace_sec
                       if cap_short_trimp is not None else None))
         if _guard_km:
@@ -3179,10 +3289,11 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         carries_strides = bool(wk["strides"]) and not is_long and i == strides_slot
         if carries_strides:
             note += f" + {wk['strides']}×4–6 strides"
-        _held = is_long and (long_step_capped or (long_max_bound and _at_long_max({"km": km, "minutes": mins},
-                                                                                   long_km_cap)))
-        if _held:                                       # §PRO9 / §LRMAX
-            note += _LONG_CAP_NOTE[long_max_bound]
+        _held = is_long and (long_step_capped or _race_held
+                             or (long_max_bound and _at_long_max({"km": km, "minutes": mins},
+                                                                 long_km_cap, _lr_min, _held_tol)))
+        if _held or _short_held:                        # §PRO9 / §LRMAX / §LRDIST
+            note += _long_cap_note(long_max_bound or _race_held or _short_held, wk)
         sess = {"date": date, "kind": "long" if is_long else "easy",
                 "km": km, "minutes": mins, "trimp": tr,
                 "pace_zone": f"{fmt_pace(easy_pace_sec)}/km easy", "note": note}
@@ -3191,7 +3302,9 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         if is_long and zones:                           # §T2 — the building-phase long run builds economy
             sess["component"] = COMPONENT_BY_KIND["long"]   # (mileage is the economy lever; re-base untagged)
         if _held:
-            sess["long_max_capped" if long_max_bound else "long_step_capped"] = True
+            sess["long_max_capped" if (long_max_bound or _race_held) else "long_step_capped"] = True
+        elif _short_held:
+            sess["long_max_capped"] = True              # caution has no limits row; the run says it itself
         sessions.append(sess)
         day_trimps[date] = day_trimps.get(date, 0.0) + tr
     # §ROT — the threshold run, last. Not in the governor's search (`carve=False`): the week is sized
@@ -3222,6 +3335,14 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         if _shed_km >= REST_SHED_MIN_KM:
             sessions[-1]["rest_gated"] = True
             sessions[-1]["rest_shed_km"] = _shed_km
+    # §LRDIST — caution: the runs reached the race's long-run limit (the long run that or its share
+    # ceiling) and no day is added, so the week lays less than its charge. Say how much, in the km the
+    # athlete reads, as §REST2 does.
+    if _race_shed and sessions:
+        _per_km = (easy_pace_sec / 60.0) * EASY_TRIMP_PER_MIN
+        _shed_km = round(max(0.0, week_trimp - sum(day_trimps.values())) / _per_km, 1)
+        if _shed_km >= REST_SHED_MIN_KM:
+            sessions[-1]["limit_shed_km"] = _shed_km
     sessions.sort(key=lambda x: x["date"])
     return sessions, day_trimps
 
@@ -3634,7 +3755,7 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
     lays (nearly) the same week is fiction and is rejected like any other breach. Marginal form, not
     absolute — the §JR collapse, the quality fixed floor and proportional sheds all decouple held
     from charge legitimately and are governed elsewhere. Evaluated only where the gate is active —
-    caution has no `cap_short_trimp`, so its lays never gate ⇒ byte-identical.
+    caution never reaches the spread (it has no `long_km_cap`), so its lays never gate ⇒ byte-identical.
     §WKMEAN — `lived_trimps` (default None ⇒ byte-identical) threads to `_project_week` so a straddling
     week's shape-neutral reading spans the whole week rather than the days left to place."""
     lo, hi = 0.0, WEEK_TRIMP_SEARCH_MAX
@@ -3807,7 +3928,7 @@ def _current_week_actuals(db, today):
     return act_runs, act_km
 
 
-def _long_max_read(sessions, fresh=None):
+def _long_max_read(sessions, fresh=None, wk=None):
     """§LRMAX — the week's longest training run as the absolute ceiling reads it: its km and minutes,
     and whether that ceiling clipped it. The flag is read only off `fresh` sessions (those THIS
     generation laid, the §PAST rule), the run itself off all of them. None on a week with no run."""
@@ -3815,8 +3936,12 @@ def _long_max_read(sessions, fresh=None):
     if not runs:
         return None
     top = max(runs, key=lambda x: x.get("km") or 0.0)
-    return {"km": top.get("km"), "min": top.get("minutes") or 0,
-            "binds": any(x.get("long_max_capped") for x in (runs if fresh is None else fresh))}
+    out = {"km": top.get("km"), "min": top.get("minutes") or 0,
+           "binds": any(x.get("long_max_capped") for x in (runs if fresh is None else fresh))}
+    _km, _mn = _long_run_max(wk)
+    if (_km, _mn) != (LONG_RUN_MAX_KM, LONG_RUN_MAX_MIN):      # §LRDIST — only a shorter race adds keys
+        out["max_km"], out["max_min"] = _km, _mn
+    return out
 
 
 def _week_long_km(sessions):
@@ -4682,10 +4807,11 @@ def _week_limits(*, assertive, eff_cap, acwr_laid, clipped, long_cap, long_laid,
         if long_max:
             # §LRMAX — read in minutes (the time limb), with the km limb beside it; `long_max` is
             # `_long_max_read`'s dict, present whenever the week holds a training run.
-            out["long_max"] = {"ceiling": LONG_RUN_MAX_MIN, "laid": long_max["min"],
-                               "headroom": LONG_RUN_MAX_MIN - long_max["min"], "binds": bool(long_max["binds"]),
+            _lm_min = long_max.get("max_min", LONG_RUN_MAX_MIN)     # §LRDIST — the week's race
+            out["long_max"] = {"ceiling": _lm_min, "laid": long_max["min"],
+                               "headroom": _lm_min - long_max["min"], "binds": bool(long_max["binds"]),
                                "basis": LIMITS_BASIS["long_max"], "unit": "min",
-                               "km": long_max["km"], "max_km": LONG_RUN_MAX_KM}
+                               "km": long_max["km"], "max_km": long_max.get("max_km", LONG_RUN_MAX_KM)}
         if streak is not None:
             out["tissue"] = {"streak": int(streak), "limit": MESO_MAX_HARD, "headroom": MESO_MAX_HARD - int(streak),
                              "binds": bool(streak_bound), "basis": LIMITS_BASIS["tissue"], "unit": "weeks"}
@@ -5664,7 +5790,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 # against the +5 ceiling exactly as the full-week path does (`ctl_gain=(ctl - _ctl_start)`).
                 streak=(streak_in if (forced_deload or deload_pulled) else None), streak_bound=bool(forced_deload or deload_pulled), ramp_cap=ramp, ctl_gain=((ctl - ws_ctl) if ramp is not None else None), ctl_gain_laid=_mon_gain,
                 ctl_gain_pre_race=((_gov_ctl - ws_ctl) if ramp is not None else None),
-                long_max=(_long_max_read(sessions, fresh=[x for x in sessions if x["date"] not in from_history])
+                long_max=(_long_max_read(sessions, fresh=[x for x in sessions if x["date"] not in from_history], wk=wk)
                           if long_km_cap else None))
             # §CARD3 — the as-laid prescription count, stamped BEFORE §CARD2 rewrites `runs` to
             # done+ahead below: the honest record of what was PRESCRIBED, kept distinct from what
@@ -5678,6 +5804,9 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 _shed = max((s.get("rest_shed_km") or 0.0) for s in rem_s)   # §REST2 — and how much
                 if _shed:
                     pweek["rest_shed_km"] = _shed
+            _lshed = max([s.get("limit_shed_km") or 0.0 for s in rem_s] or [0.0])
+            if _lshed:
+                pweek["limit_shed_km"] = _lshed        # §LRDIST — caution: what the race's limit held back
             # §CARD2 — THE STRADDLING WEEK'S HEADER DESCRIBES THE WEEK, NOT THE PRESCRIPTION TRAIL.
             # The old header summed the PRESCRIBED elapsed days + the governed remainder ("display
             # numbers stay the prescription"), so every km the athlete ran OVER prescription made the current
@@ -6053,6 +6182,9 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             _shed = max((s.get("rest_shed_km") or 0.0) for s in sessions)     # §REST2 — and how much
             if _shed:
                 week["rest_shed_km"] = _shed
+        _lshed = max([s.get("limit_shed_km") or 0.0 for s in sessions] or [0.0])
+        if _lshed:
+            week["limit_shed_km"] = _lshed           # §LRDIST — caution: what the race's limit held back
         # §PRO10 — honest label: this week's load sits where the SOFT cap alone wouldn't have put it
         # (the progression floor lifted it; the acute brakes cleared it). The soft-test value is
         # recomputed the way the governor judged it (floored denominator when §PRO8 is active).
@@ -6091,7 +6223,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             streak_bound=bool(forced_deload or deload_pulled),
             streak_exempt=("peak" if is_peak else None),     # §MESO4 — say why a streak past its limit stands
             ramp_cap=ramp, ctl_gain=(ctl - _ctl_start),
-            long_max=_long_max_read(sessions) if long_km_cap else None)
+            long_max=_long_max_read(sessions, wk=wk) if long_km_cap else None)
         if av_dates:                                 # §AV — laid around away days (PRIVATE-only field;
             week["av_dates"] = av_dates              # the public plan view strips it)
             if av_shed:
@@ -7866,6 +7998,14 @@ def generate_plan(db, force_regime=None, today=None, permission=None):
                   else recovery_shape(n_wk, pre_taper_km, ph.get("after_type")) if kind == "recovery"
                   else SHAPERS[kind](n_wk, cur_km, davis=(regime == "assertive"),
                                      **({"q_after": _q_after} if kind in ("build", "bridge") else {})))
+            # §LRDIST — each week knows the race its segment builds toward (`_lrdist_race_type`: the next
+            # taper, and any later race with no cycle of its own; a recovery builds toward the race after
+            # it). Stamped only for a race with its own long-run limit, so a marathon road, and a shorter
+            # race whose build runs on into a marathon, carry no new key and stay byte-identical.
+            _rt = _lrdist_race_type(phases, _pi)
+            if _rt in LONG_RUN_MAX_BY_RACE:
+                for _w in sh:
+                    _w["race_type"] = _rt
             _replay_pulled_deloads(sh, cur_start, prior_all, today)   # §PULL — lived pulls first
             # §C (0.59.0) — "this deload isn't owed". The shape has laid its positional down weeks;
             # the governor judges the ONE that contains today (its block has fully elapsed, so

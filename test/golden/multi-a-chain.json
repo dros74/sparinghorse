@@ -71,11 +71,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 123,
+            "ceiling": 150,
+            "headroom": 63,
             "km": 17.3,
             "laid": 87,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -108,6 +108,7 @@
         "proj_acwr_flat": 0.859,
         "proj_ctl": 67.2,
         "quality": [],
+        "race_type": "half",
         "role": "build",
         "runs": 3,
         "runs_ahead": 3,
@@ -225,11 +226,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 115,
+            "ceiling": 150,
+            "headroom": 55,
             "km": 18.9,
             "laid": 95,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -265,6 +266,7 @@
         "proj_acwr_soft": 1.065,
         "proj_ctl": 70.1,
         "quality": [],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
@@ -378,11 +380,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 106,
+            "ceiling": 150,
+            "headroom": 46,
             "km": 20.7,
             "laid": 104,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -440,6 +442,7 @@
             "zone": "interval"
           }
         ],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
@@ -728,11 +731,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 122,
+            "ceiling": 150,
+            "headroom": 62,
             "km": 17.5,
             "laid": 88,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -768,6 +771,7 @@
         "proj_acwr_soft": 1.044,
         "proj_ctl": 73.7,
         "quality": [],
+        "race_type": "half",
         "role": "down",
         "runs": 5,
         "sessions": [
@@ -831,8 +835,8 @@
       "vo2max"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 90.5,
-    "end_ctl": 82.6,
+    "end_atl": 90.7,
+    "end_ctl": 82.7,
     "start": "2026-09-28",
     "weeks": [
       {
@@ -841,20 +845,20 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 72.3,
+          "intent_km": 72.4,
           "note": null,
-          "ratio": 0.997,
-          "sheet_km": 72.1,
-          "training_km": 72.1
+          "ratio": 0.999,
+          "sheet_km": 72.3,
+          "training_km": 72.3
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 72.1,
+        "eq_km": 72.3,
         "frozen": false,
         "intent": "General \u2014 aerobic volume + early VO\u2082 (build it now, hold it cheap)",
-        "intent_km": 72.3,
+        "intent_km": 72.4,
         "intent_runs": 5,
-        "km": 72.1,
+        "km": 72.3,
         "limits": {
           "acwr": {
             "basis": "L",
@@ -884,9 +888,9 @@
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 84.11,
-            "headroom": 12.01,
-            "laid": 72.1,
+            "ceiling": 85.41,
+            "headroom": 13.11,
+            "laid": 72.3,
             "unit": "eq-km"
           },
           "long_max": {
@@ -929,9 +933,9 @@
         "phase": "base",
         "prog_ridden": true,
         "proj_acwr": 1.27,
-        "proj_acwr_flat": 1.069,
-        "proj_acwr_soft": 1.069,
-        "proj_ctl": 74.5,
+        "proj_acwr_flat": 1.068,
+        "proj_acwr_soft": 1.068,
+        "proj_ctl": 74.7,
         "quality": [],
         "role": "build",
         "runs": 5,
@@ -939,11 +943,11 @@
           {
             "date": "2026-09-28",
             "kind": "easy",
-            "km": 11.7,
-            "minutes": 59,
+            "km": 11.9,
+            "minutes": 60,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 98.1
+            "trimp": 98.3
           },
           {
             "date": "2026-09-29",
@@ -952,7 +956,7 @@
             "minutes": 68,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 111.9
+            "trimp": 112.1
           },
           {
             "date": "2026-10-01",
@@ -962,7 +966,7 @@
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 125.8
+            "trimp": 126.0
           },
           {
             "date": "2026-10-03",
@@ -971,7 +975,7 @@
             "minutes": 51,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 84.3
+            "trimp": 84.4
           },
           {
             "component": "economy",
@@ -981,12 +985,12 @@
             "minutes": 109,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 180.0
+            "trimp": 180.4
           }
         ],
         "start": "2026-09-28",
         "strides": 2,
-        "trimp_total": 600.1,
+        "trimp_total": 601.2,
         "wk": 1
       },
       {
@@ -995,20 +999,20 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 76.4,
+          "intent_km": 76.5,
           "note": null,
-          "ratio": 1.0,
-          "sheet_km": 76.4,
-          "training_km": 76.4
+          "ratio": 1.001,
+          "sheet_km": 76.6,
+          "training_km": 76.6
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 76.4,
+        "eq_km": 76.6,
         "frozen": false,
         "intent": "General \u2014 aerobic volume + early VO\u2082 (build it now, hold it cheap)",
-        "intent_km": 76.4,
+        "intent_km": 76.5,
         "intent_runs": 5,
-        "km": 76.4,
+        "km": 76.6,
         "limits": {
           "acwr": {
             "basis": "L",
@@ -1031,25 +1035,25 @@
             "basis": "S",
             "binds": false,
             "ceiling": 28.21,
-            "headroom": 5.41,
-            "laid": 22.8,
+            "headroom": 5.21,
+            "laid": 23.0,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 93.73,
-            "headroom": 17.33,
-            "laid": 76.4,
+            "ceiling": 93.99,
+            "headroom": 17.39,
+            "laid": 76.6,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
             "binds": false,
             "ceiling": 210,
-            "headroom": 95,
-            "km": 22.8,
-            "laid": 115,
+            "headroom": 94,
+            "km": 23.0,
+            "laid": 116,
             "max_km": 35.0,
             "unit": "min"
           },
@@ -1057,8 +1061,8 @@
             "basis": "L",
             "binds": false,
             "ceiling": 23.9,
-            "headroom": 1.1,
-            "laid": 22.8,
+            "headroom": 0.9,
+            "laid": 23.0,
             "unit": "km"
           },
           "regime": "assertive",
@@ -1079,13 +1083,13 @@
           }
         },
         "long": 14,
-        "peak_acwr": 1.314,
+        "peak_acwr": 1.313,
         "phase": "base",
         "prog_ridden": true,
-        "proj_acwr": 1.29,
+        "proj_acwr": 1.289,
         "proj_acwr_flat": 1.148,
         "proj_acwr_soft": 1.148,
-        "proj_ctl": 79.5,
+        "proj_ctl": 79.7,
         "quality": [],
         "role": "build",
         "runs": 5,
@@ -1097,7 +1101,7 @@
             "minutes": 63,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 103.7
+            "trimp": 103.9
           },
           {
             "date": "2026-10-06",
@@ -1106,7 +1110,7 @@
             "minutes": 72,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 118.4
+            "trimp": 118.6
           },
           {
             "date": "2026-10-08",
@@ -1116,7 +1120,7 @@
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 133.0
+            "trimp": 133.2
           },
           {
             "date": "2026-10-10",
@@ -1125,22 +1129,22 @@
             "minutes": 54,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 89.1
+            "trimp": 89.2
           },
           {
             "component": "economy",
             "date": "2026-10-11",
             "kind": "long",
-            "km": 22.8,
-            "minutes": 115,
+            "km": 23.0,
+            "minutes": 116,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 190.3
+            "trimp": 190.7
           }
         ],
         "start": "2026-10-05",
         "strides": 2,
-        "trimp_total": 634.5,
+        "trimp_total": 635.6,
         "wk": 2
       },
       {
@@ -1149,9 +1153,9 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 80.5,
+          "intent_km": 80.6,
           "note": null,
-          "ratio": 0.969,
+          "ratio": 0.968,
           "sheet_km": 78.0,
           "training_km": 78.0
         },
@@ -1160,7 +1164,7 @@
         "eq_km": 93.5,
         "frozen": false,
         "intent": "General \u2014 aerobic volume + early VO\u2082 (build it now, hold it cheap)",
-        "intent_km": 80.5,
+        "intent_km": 80.6,
         "intent_runs": 5,
         "km": 78.0,
         "limits": {
@@ -1184,16 +1188,16 @@
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 29.64,
-            "headroom": 6.24,
+            "ceiling": 29.9,
+            "headroom": 6.5,
             "laid": 23.4,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 99.32,
-            "headroom": 5.82,
+            "ceiling": 99.58,
+            "headroom": 6.08,
             "laid": 93.5,
             "unit": "eq-km"
           },
@@ -1210,8 +1214,8 @@
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 25.1,
-            "headroom": 1.7,
+            "ceiling": 25.3,
+            "headroom": 1.9,
             "laid": 23.4,
             "unit": "km"
           },
@@ -1237,9 +1241,9 @@
         "phase": "base",
         "prog_ridden": true,
         "proj_acwr": 1.303,
-        "proj_acwr_flat": 1.141,
-        "proj_acwr_soft": 1.141,
-        "proj_ctl": 84.5,
+        "proj_acwr_flat": 1.14,
+        "proj_acwr_soft": 1.14,
+        "proj_ctl": 84.7,
         "quality": [
           {
             "component": "vo2max",
@@ -1272,7 +1276,7 @@
             "minutes": 99,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 162.9
+            "trimp": 163.3
           },
           {
             "component": "vo2max",
@@ -1506,7 +1510,7 @@
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 144.9
+            "trimp": 145.3
           },
           {
             "component": "economy",
@@ -1516,12 +1520,12 @@
             "minutes": 118,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 193.9
+            "trimp": 194.2
           }
         ],
         "start": "2026-10-12",
         "strides": 2,
-        "trimp_total": 668.5,
+        "trimp_total": 669.6,
         "wk": 3
       },
       {
@@ -1530,11 +1534,11 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 64.4,
+          "intent_km": 64.5,
           "note": null,
-          "ratio": 0.998,
-          "sheet_km": 64.3,
-          "training_km": 64.3
+          "ratio": 1.0,
+          "sheet_km": 64.5,
+          "training_km": 64.5
         },
         "clipped": false,
         "deload": {
@@ -1542,12 +1546,12 @@
           "positional": true
         },
         "elapsed": false,
-        "eq_km": 64.3,
+        "eq_km": 64.5,
         "frozen": false,
         "intent": "Down week \u2014 absorb the block",
-        "intent_km": 64.4,
+        "intent_km": 64.5,
         "intent_runs": 5,
-        "km": 64.3,
+        "km": 64.5,
         "km_level": 63,
         "limits": {
           "acwr": {
@@ -1563,8 +1567,8 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 6.94,
-            "laid": -1.94,
+            "headroom": 6.95,
+            "laid": -1.95,
             "unit": "CTL/wk"
           },
           "eq_session": {
@@ -1579,8 +1583,8 @@
             "basis": "A",
             "binds": false,
             "ceiling": 121.55,
-            "headroom": 57.25,
-            "laid": 64.3,
+            "headroom": 57.05,
+            "laid": 64.5,
             "unit": "eq-km"
           },
           "long_max": {
@@ -1624,7 +1628,7 @@
         "proj_acwr": 1.096,
         "proj_acwr_flat": 1.033,
         "proj_acwr_soft": 1.033,
-        "proj_ctl": 82.6,
+        "proj_ctl": 82.7,
         "quality": [],
         "role": "down",
         "runs": 5,
@@ -1636,16 +1640,16 @@
             "minutes": 53,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 87.4
+            "trimp": 87.6
           },
           {
             "date": "2026-10-20",
             "kind": "easy",
-            "km": 11.9,
-            "minutes": 60,
+            "km": 12.1,
+            "minutes": 61,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 99.8
+            "trimp": 99.9
           },
           {
             "date": "2026-10-22",
@@ -1654,7 +1658,7 @@
             "minutes": 68,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 112.1
+            "trimp": 112.3
           },
           {
             "date": "2026-10-24",
@@ -1663,7 +1667,7 @@
             "minutes": 46,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 75.1
+            "trimp": 75.2
           },
           {
             "component": "economy",
@@ -1673,12 +1677,12 @@
             "minutes": 97,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 160.4
+            "trimp": 160.7
           }
         ],
         "start": "2026-10-19",
         "strides": 0,
-        "trimp_total": 534.8,
+        "trimp_total": 535.7,
         "wk": 4
       }
     ]
@@ -1691,8 +1695,8 @@
       "economy"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 101.1,
-    "end_ctl": 86.7,
+    "end_atl": 101.2,
+    "end_ctl": 86.8,
     "start": "2026-07-27",
     "weeks": [
       {
@@ -1752,11 +1756,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 98,
+            "ceiling": 150,
+            "headroom": 38,
             "km": 22.8,
             "laid": 112,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -1823,6 +1827,7 @@
             "zone": "marathon"
           }
         ],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
@@ -2145,11 +2150,11 @@
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 87,
+            "ceiling": 150,
+            "headroom": 27,
             "km": 25.1,
             "laid": 123,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
@@ -2206,6 +2211,7 @@
             "zone": "marathon"
           }
         ],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
@@ -2464,27 +2470,27 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 83.5,
+          "intent_km": 84.0,
           "note": null,
-          "ratio": 0.939,
-          "sheet_km": 78.4,
-          "training_km": 78.4
+          "ratio": 0.938,
+          "sheet_km": 78.8,
+          "training_km": 78.8
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 107.01,
+        "eq_km": 107.41,
         "frozen": false,
         "intent": "Supportive \u2014 growing MP work + VO\u2082 maintenance + a threshold run",
-        "intent_km": 83.5,
+        "intent_km": 84.0,
         "intent_runs": 5,
-        "km": 78.4,
+        "km": 78.8,
         "limits": {
           "acwr": {
             "basis": "L",
             "binds": false,
             "ceiling": 1.25,
-            "headroom": 0.12,
-            "laid": 1.13,
+            "headroom": 0.11,
+            "laid": 1.14,
             "unit": "ratio"
           },
           "binding": "chronic",
@@ -2500,34 +2506,34 @@
             "basis": "S",
             "binds": false,
             "ceiling": 35.75,
-            "headroom": 5.09,
-            "laid": 30.66,
+            "headroom": 6.89,
+            "laid": 28.86,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
             "ceiling": 125.32,
-            "headroom": 18.31,
-            "laid": 107.01,
+            "headroom": 17.91,
+            "laid": 107.41,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
-            "binds": false,
-            "ceiling": 210,
-            "headroom": 75,
-            "km": 27.7,
-            "laid": 135,
-            "max_km": 35.0,
+            "binds": true,
+            "ceiling": 150,
+            "headroom": 24,
+            "km": 25.9,
+            "laid": 126,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
             "basis": "L",
             "binds": false,
             "ceiling": 27.6,
-            "headroom": -0.1,
-            "laid": 27.7,
+            "headroom": 1.7,
+            "laid": 25.9,
             "unit": "km"
           },
           "regime": "assertive",
@@ -2548,12 +2554,13 @@
           }
         },
         "long": 22,
-        "peak_acwr": 1.334,
+        "long_max_capped": true,
+        "peak_acwr": 1.342,
         "phase": "build",
         "prog_ridden": true,
-        "proj_acwr": 1.314,
-        "proj_acwr_flat": 1.134,
-        "proj_acwr_soft": 1.134,
+        "proj_acwr": 1.294,
+        "proj_acwr_flat": 1.143,
+        "proj_acwr_soft": 1.143,
         "proj_ctl": 88.7,
         "quality": [
           {
@@ -2586,17 +2593,18 @@
             "zone": "marathon"
           }
         ],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
           {
             "date": "2026-08-10",
             "kind": "easy",
-            "km": 12.5,
-            "minutes": 63,
+            "km": 13.3,
+            "minutes": 67,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 104.3
+            "trimp": 110.2
           },
           {
             "component": "vo2max",
@@ -2786,9 +2794,9 @@
             "component": "ssmax",
             "date": "2026-08-13",
             "kind": "tempo",
-            "km": 12.9,
-            "minutes": 60,
-            "note": "threshold run \u2014 10min easy wu + 21min @ threshold + 29min easy to finish",
+            "km": 13.7,
+            "minutes": 64,
+            "note": "threshold run \u2014 10min easy wu + 21min @ threshold + 33min easy to finish",
             "pace_zone": "4:07/km threshold",
             "reps": [
               {
@@ -2812,42 +2820,43 @@
               {
                 "detail": "easy to the end of the run",
                 "effort": "cooldown",
-                "km": 5.8,
-                "minutes": 29,
+                "km": 6.6,
+                "minutes": 33,
                 "pace_zone": "5:02/km easy",
-                "trimp": 47.2,
+                "trimp": 53.8,
                 "zone": "easy"
               }
             ],
             "rot": 1,
-            "trimp": 117.2,
+            "trimp": 123.8,
             "zone": "threshold"
           },
           {
             "date": "2026-08-15",
             "kind": "easy",
-            "km": 10.9,
-            "minutes": 55,
+            "km": 11.5,
+            "minutes": 58,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 91.5
+            "trimp": 96.5
           },
           {
             "component": "resilience",
             "date": "2026-08-16",
             "kind": "long_mp",
-            "km": 27.7,
-            "minutes": 135,
-            "note": "marathon-pace long run (progressive) \u2014 102min easy base + 33min @ MP finish",
+            "km": 25.9,
+            "long_max_capped": true,
+            "minutes": 126,
+            "note": "marathon-pace long run (progressive) \u2014 93min easy base + 33min @ MP finish \u2014 held to the half-marathon long-run limit (26 km or 2 h 30 min, the shorter)",
             "pace_zone": "4:28/km marathon",
             "reps": [
               {
                 "detail": "easy aerobic base",
                 "effort": "easy_base",
-                "km": 20.3,
-                "minutes": 102,
+                "km": 18.5,
+                "minutes": 93,
                 "pace_zone": "5:02/km easy",
-                "trimp": 168.3,
+                "trimp": 153.4,
                 "zone": "easy"
               },
               {
@@ -2860,13 +2869,13 @@
                 "zone": "marathon"
               }
             ],
-            "trimp": 237.6,
+            "trimp": 222.7,
             "zone": "marathon"
           }
         ],
         "start": "2026-08-10",
         "strides": 2,
-        "trimp_total": 693.7,
+        "trimp_total": 696.3,
         "wk": 3
       },
       {
@@ -2875,11 +2884,11 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 66.8,
+          "intent_km": 67.1,
           "note": null,
-          "ratio": 1.0,
-          "sheet_km": 66.8,
-          "training_km": 66.8
+          "ratio": 0.999,
+          "sheet_km": 67.0,
+          "training_km": 67.0
         },
         "clipped": false,
         "deload": {
@@ -2887,20 +2896,20 @@
           "positional": true
         },
         "elapsed": false,
-        "eq_km": 66.8,
+        "eq_km": 67.0,
         "frozen": false,
         "intent": "Down week \u2014 absorb the block",
-        "intent_km": 66.8,
+        "intent_km": 67.1,
         "intent_runs": 5,
-        "km": 66.8,
+        "km": 67.0,
         "km_level": 81,
         "limits": {
           "acwr": {
             "basis": "L",
             "binds": false,
             "ceiling": 1.25,
-            "headroom": 0.24,
-            "laid": 1.01,
+            "headroom": 0.25,
+            "laid": 1.0,
             "unit": "ratio"
           },
           "binding": "long_step",
@@ -2908,41 +2917,41 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 6.95,
-            "laid": -1.95,
+            "headroom": 6.86,
+            "laid": -1.86,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 39.86,
-            "headroom": 14.46,
+            "ceiling": 37.52,
+            "headroom": 12.12,
             "laid": 25.4,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 139.11,
-            "headroom": 72.31,
-            "laid": 66.8,
+            "ceiling": 139.63,
+            "headroom": 72.63,
+            "laid": 67.0,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 82,
+            "ceiling": 150,
+            "headroom": 22,
             "km": 25.4,
             "laid": 128,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 30.5,
-            "headroom": 5.1,
+            "ceiling": 28.5,
+            "headroom": 3.1,
             "laid": 25.4,
             "unit": "km"
           },
@@ -2964,13 +2973,14 @@
           }
         },
         "long": 18,
-        "peak_acwr": 1.218,
+        "peak_acwr": 1.203,
         "phase": "build",
-        "proj_acwr": 1.166,
-        "proj_acwr_flat": 1.011,
-        "proj_acwr_soft": 1.011,
-        "proj_ctl": 86.7,
+        "proj_acwr": 1.165,
+        "proj_acwr_flat": 1.004,
+        "proj_acwr_soft": 1.004,
+        "proj_ctl": 86.8,
         "quality": [],
+        "race_type": "half",
         "role": "down",
         "runs": 5,
         "sessions": [
@@ -2981,7 +2991,7 @@
             "minutes": 49,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 80.4
+            "trimp": 80.7
           },
           {
             "date": "2026-08-18",
@@ -2990,16 +3000,16 @@
             "minutes": 56,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 91.7
+            "trimp": 92.0
           },
           {
             "date": "2026-08-20",
             "kind": "easy",
-            "km": 12.3,
-            "minutes": 62,
+            "km": 12.5,
+            "minutes": 63,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 103.0
+            "trimp": 103.4
           },
           {
             "date": "2026-08-22",
@@ -3008,7 +3018,7 @@
             "minutes": 42,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 69.0
+            "trimp": 69.3
           },
           {
             "component": "economy",
@@ -3018,12 +3028,12 @@
             "minutes": 128,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 210.9
+            "trimp": 211.7
           }
         ],
         "start": "2026-08-17",
         "strides": 0,
-        "trimp_total": 555.0,
+        "trimp_total": 557.1,
         "wk": 4
       }
     ]
@@ -3035,8 +3045,8 @@
       "resilience"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 128.1,
-    "end_ctl": 97.6,
+    "end_atl": 128.3,
+    "end_ctl": 97.7,
     "start": "2026-10-26",
     "weeks": [
       {
@@ -3045,9 +3055,9 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 82.9,
+          "intent_km": 83.0,
           "note": null,
-          "ratio": 0.945,
+          "ratio": 0.943,
           "sheet_km": 78.3,
           "training_km": 78.3
         },
@@ -3056,7 +3066,7 @@
         "eq_km": 105.99,
         "frozen": false,
         "intent": "Supportive \u2014 growing MP work + VO\u2082 maintenance + a threshold run",
-        "intent_km": 82.9,
+        "intent_km": 83.0,
         "intent_runs": 5,
         "km": 78.3,
         "limits": {
@@ -3129,13 +3139,13 @@
           }
         },
         "long": 22,
-        "peak_acwr": 1.269,
+        "peak_acwr": 1.268,
         "phase": "build",
         "prog_ridden": true,
-        "proj_acwr": 1.269,
+        "proj_acwr": 1.268,
         "proj_acwr_flat": 1.069,
         "proj_acwr_soft": 1.069,
-        "proj_ctl": 87.6,
+        "proj_ctl": 87.7,
         "quality": [
           {
             "component": "vo2max",
@@ -3177,7 +3187,7 @@
             "minutes": 66,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 108.6
+            "trimp": 109.0
           },
           {
             "component": "vo2max",
@@ -3396,12 +3406,12 @@
                 "km": 6.4,
                 "minutes": 32,
                 "pace_zone": "5:02/km easy",
-                "trimp": 52.1,
+                "trimp": 52.5,
                 "zone": "easy"
               }
             ],
             "rot": 3,
-            "trimp": 122.1,
+            "trimp": 122.5,
             "zone": "threshold"
           },
           {
@@ -3411,7 +3421,7 @@
             "minutes": 58,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 95.2
+            "trimp": 95.5
           },
           {
             "component": "resilience",
@@ -3447,7 +3457,7 @@
         ],
         "start": "2026-10-26",
         "strides": 2,
-        "trimp_total": 688.9,
+        "trimp_total": 690.0,
         "wk": 1
       },
       {
@@ -3456,20 +3466,20 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 86.9,
+          "intent_km": 87.0,
           "note": null,
-          "ratio": 0.956,
-          "sheet_km": 83.1,
-          "training_km": 83.1
+          "ratio": 0.957,
+          "sheet_km": 83.3,
+          "training_km": 83.3
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 103.7,
+        "eq_km": 103.9,
         "frozen": false,
         "intent": "Supportive \u2014 growing MP work + VO\u2082 maintenance",
-        "intent_km": 86.9,
+        "intent_km": 87.0,
         "intent_runs": 5,
-        "km": 83.1,
+        "km": 83.3,
         "limits": {
           "acwr": {
             "basis": "L",
@@ -3500,8 +3510,8 @@
             "basis": "A",
             "binds": false,
             "ceiling": 137.79,
-            "headroom": 34.09,
-            "laid": 103.7,
+            "headroom": 33.89,
+            "laid": 103.9,
             "unit": "eq-km"
           },
           "long_max": {
@@ -3540,13 +3550,13 @@
           }
         },
         "long": 23,
-        "peak_acwr": 1.307,
+        "peak_acwr": 1.306,
         "phase": "build",
         "prog_ridden": true,
         "proj_acwr": 1.301,
         "proj_acwr_flat": 1.12,
         "proj_acwr_soft": 1.12,
-        "proj_ctl": 92.6,
+        "proj_ctl": 92.7,
         "quality": [
           {
             "component": "vo2max",
@@ -3578,7 +3588,7 @@
             "minutes": 68,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 111.7
+            "trimp": 112.1
           },
           {
             "component": "vo2max",
@@ -3772,16 +3782,16 @@
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 125.6
+            "trimp": 126.0
           },
           {
             "date": "2026-11-07",
             "kind": "easy",
-            "km": 11.7,
-            "minutes": 59,
+            "km": 11.9,
+            "minutes": 60,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 97.9
+            "trimp": 98.2
           },
           {
             "component": "resilience",
@@ -3817,7 +3827,7 @@
         ],
         "start": "2026-11-02",
         "strides": 2,
-        "trimp_total": 720.7,
+        "trimp_total": 721.8,
         "wk": 2
       },
       {
@@ -3826,20 +3836,20 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 90.7,
+          "intent_km": 90.9,
           "note": null,
           "ratio": 0.937,
-          "sheet_km": 85.0,
-          "training_km": 85.0
+          "sheet_km": 85.2,
+          "training_km": 85.2
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 116.19,
+        "eq_km": 116.39,
         "frozen": false,
         "intent": "Supportive \u2014 growing MP work + VO\u2082 maintenance + a threshold run",
-        "intent_km": 90.7,
+        "intent_km": 90.9,
         "intent_runs": 5,
-        "km": 85.0,
+        "km": 85.2,
         "limits": {
           "acwr": {
             "basis": "L",
@@ -3870,8 +3880,8 @@
             "basis": "A",
             "binds": false,
             "ceiling": 137.79,
-            "headroom": 21.6,
-            "laid": 116.19,
+            "headroom": 21.4,
+            "laid": 116.39,
             "unit": "eq-km"
           },
           "long_max": {
@@ -3910,13 +3920,13 @@
           }
         },
         "long": 24,
-        "peak_acwr": 1.323,
+        "peak_acwr": 1.322,
         "phase": "build",
         "prog_ridden": true,
-        "proj_acwr": 1.313,
+        "proj_acwr": 1.312,
         "proj_acwr_flat": 1.122,
         "proj_acwr_soft": 1.122,
-        "proj_ctl": 97.6,
+        "proj_ctl": 97.7,
         "quality": [
           {
             "component": "vo2max",
@@ -3958,7 +3968,7 @@
             "minutes": 67,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 110.2
+            "trimp": 110.5
           },
           {
             "component": "vo2max",
@@ -4195,22 +4205,22 @@
                 "km": 6.2,
                 "minutes": 31,
                 "pace_zone": "5:02/km easy",
-                "trimp": 51.2,
+                "trimp": 51.6,
                 "zone": "easy"
               }
             ],
             "rot": 1,
-            "trimp": 123.8,
+            "trimp": 124.2,
             "zone": "threshold"
           },
           {
             "date": "2026-11-14",
             "kind": "easy",
-            "km": 11.5,
-            "minutes": 58,
+            "km": 11.7,
+            "minutes": 59,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 96.5
+            "trimp": 96.8
           },
           {
             "component": "resilience",
@@ -4246,7 +4256,7 @@
         ],
         "start": "2026-11-09",
         "strides": 2,
-        "trimp_total": 753.2,
+        "trimp_total": 754.2,
         "wk": 3
       }
     ]
@@ -4255,7 +4265,7 @@
     {
       "date": "2026-09-09",
       "feasibility": "finish",
-      "feasibility_note": "Projected fitness by race day \u2248 CTL 92 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 35 a healthy half finish needs. That supports **finishing Golden Half (A1) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **1:01:03\u20131:19:28** (median 1:09:39) \u2014 the range narrows as runs land.",
+      "feasibility_note": "Projected fitness by race day \u2248 CTL 92 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 35 a healthy half finish needs. That supports **finishing Golden Half (A1) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **1:01:21\u20131:19:49** (median 1:09:59) \u2014 the range narrows as runs land.",
       "finish_time": {
         "anchor_stale": null,
         "at_ctl": 92,
@@ -4264,53 +4274,53 @@
           "components": {
             "calibration": 0.0566,
             "disp_a": 1.12,
-            "horizon": 0.0312,
+            "horizon": 0.0306,
             "race": 0.08
           },
-          "hi_hms": "1:19:28",
-          "hi_seconds": 4768,
+          "hi_hms": "1:19:49",
+          "hi_seconds": 4789,
           "level": 80,
-          "lo_hms": "1:01:03",
-          "lo_seconds": 3663,
-          "sigma_log": 0.1028
+          "lo_hms": "1:01:21",
+          "lo_seconds": 3681,
+          "sigma_log": 0.1026
         },
         "correction": 1.0,
         "curve": [
           {
             "ctl": 92,
             "evo2": 56.2,
-            "hms": "1:09:39",
+            "hms": "1:09:59",
             "plus_weeks": 0
           },
           {
             "ctl": 105,
             "evo2": 57.1,
-            "hms": "1:08:21",
+            "hms": "1:08:41",
             "plus_weeks": 4
           },
           {
             "ctl": 120,
             "evo2": 57.9,
-            "hms": "1:07:23",
+            "hms": "1:07:42",
             "plus_weeks": 8
           }
         ],
         "distance": "half",
-        "hms": "1:09:39",
-        "long_km": 30.6,
+        "hms": "1:09:59",
+        "long_km": 26.0,
         "note": "a range, not a promise: it assumes the laid build completes, and race day rides fuelling, pacing, weather and the day's legs. The median is the trend signal \u2014 more runway \u2192 higher fitness \u2192 faster \u2014 and the band narrows as runs land and raced results calibrate it.",
-        "seconds": 4179,
+        "seconds": 4199,
         "today": {
           "at_ctl": 66,
           "at_evo2": 54.0,
-          "gain_seconds": 428,
+          "gain_seconds": 408,
           "hms": "1:16:47",
           "long_km": 15.8,
           "seconds": 4607
         }
       },
       "label": "Golden Half (A1)",
-      "proj_ctl": 91.7,
+      "proj_ctl": 91.8,
       "role": "coequal",
       "type": "half",
       "weeks_away": 10
@@ -4318,62 +4328,62 @@
     {
       "date": "2026-12-02",
       "feasibility": "finish",
-      "feasibility_note": "Projected fitness by race day \u2248 CTL 102 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 45 a healthy marathon finish needs. That supports **finishing Golden Marathon (A2) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **2:10:01\u20132:49:32** (median 2:28:28) \u2014 the range narrows as runs land.",
+      "feasibility_note": "Projected fitness by race day \u2248 CTL 103 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 45 a healthy marathon finish needs. That supports **finishing Golden Marathon (A2) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **2:09:55\u20132:49:24** (median 2:28:21) \u2014 the range narrows as runs land.",
       "finish_time": {
         "anchor_stale": null,
-        "at_ctl": 102,
+        "at_ctl": 103,
         "at_evo2": 58.2,
         "band": {
           "components": {
             "calibration": 0.0566,
             "disp_a": 1.12,
-            "horizon": 0.0334,
+            "horizon": 0.0335,
             "race": 0.08
           },
-          "hi_hms": "2:49:32",
-          "hi_seconds": 10172,
+          "hi_hms": "2:49:24",
+          "hi_seconds": 10164,
           "level": 80,
-          "lo_hms": "2:10:01",
-          "lo_seconds": 7801,
+          "lo_hms": "2:09:55",
+          "lo_seconds": 7795,
           "sigma_log": 0.1035
         },
         "correction": 1.0,
         "curve": [
           {
-            "ctl": 102,
+            "ctl": 103,
             "evo2": 58.2,
-            "hms": "2:28:28",
+            "hms": "2:28:21",
             "plus_weeks": 0
           },
           {
-            "ctl": 117,
+            "ctl": 118,
             "evo2": 58.8,
-            "hms": "2:26:20",
+            "hms": "2:26:15",
             "plus_weeks": 4
           },
           {
-            "ctl": 133,
+            "ctl": 135,
             "evo2": 59.4,
-            "hms": "2:24:51",
+            "hms": "2:24:47",
             "plus_weeks": 8
           }
         ],
         "distance": "marathon",
-        "hms": "2:28:28",
-        "long_km": 34.1,
+        "hms": "2:28:21",
+        "long_km": 34.2,
         "note": "a range, not a promise: it assumes the laid build completes, and race day rides fuelling, pacing, weather and the day's legs. The median is the trend signal \u2014 more runway \u2192 higher fitness \u2192 faster \u2014 and the band narrows as runs land and raced results calibrate it.",
-        "seconds": 8908,
+        "seconds": 8901,
         "today": {
           "at_ctl": 66,
           "at_evo2": 54.0,
-          "gain_seconds": 1739,
+          "gain_seconds": 1746,
           "hms": "2:57:27",
           "long_km": 15.8,
           "seconds": 10647
         }
       },
       "label": "Golden Marathon (A2)",
-      "proj_ctl": 102.5,
+      "proj_ctl": 102.7,
       "role": "goal",
       "type": "marathon",
       "weeks_away": 22
@@ -4383,59 +4393,59 @@
     "estimate_ctl": 138.0,
     "finish_time": {
       "anchor_stale": null,
-      "at_ctl": 102,
+      "at_ctl": 103,
       "at_evo2": 58.2,
       "band": {
         "components": {
           "calibration": 0.0566,
           "disp_a": 1.12,
-          "horizon": 0.0334,
+          "horizon": 0.0335,
           "race": 0.08
         },
-        "hi_hms": "2:49:32",
-        "hi_seconds": 10172,
+        "hi_hms": "2:49:24",
+        "hi_seconds": 10164,
         "level": 80,
-        "lo_hms": "2:10:01",
-        "lo_seconds": 7801,
+        "lo_hms": "2:09:55",
+        "lo_seconds": 7795,
         "sigma_log": 0.1035
       },
       "correction": 1.0,
       "curve": [
         {
-          "ctl": 102,
+          "ctl": 103,
           "evo2": 58.2,
-          "hms": "2:28:28",
+          "hms": "2:28:21",
           "plus_weeks": 0
         },
         {
-          "ctl": 117,
+          "ctl": 118,
           "evo2": 58.8,
-          "hms": "2:26:20",
+          "hms": "2:26:15",
           "plus_weeks": 4
         },
         {
-          "ctl": 133,
+          "ctl": 135,
           "evo2": 59.4,
-          "hms": "2:24:51",
+          "hms": "2:24:47",
           "plus_weeks": 8
         }
       ],
       "distance": "marathon",
-      "hms": "2:28:28",
-      "long_km": 34.1,
+      "hms": "2:28:21",
+      "long_km": 34.2,
       "note": "a range, not a promise: it assumes the laid build completes, and race day rides fuelling, pacing, weather and the day's legs. The median is the trend signal \u2014 more runway \u2192 higher fitness \u2192 faster \u2014 and the band narrows as runs land and raced results calibrate it.",
-      "seconds": 8908,
+      "seconds": 8901,
       "today": {
         "at_ctl": 66,
         "at_evo2": 54.0,
-        "gain_seconds": 1739,
+        "gain_seconds": 1746,
         "hms": "2:57:27",
         "long_km": 15.8,
         "seconds": 10647
       }
     },
-    "note": "Projected fitness by race day \u2248 CTL 102 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 45 a healthy marathon finish needs. That supports **finishing Golden Marathon (A2) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **2:10:01\u20132:49:32** (median 2:28:28) \u2014 the range narrows as runs land.",
-    "projected_ctl": 102,
+    "note": "Projected fitness by race day \u2248 CTL 103 (from 66 now, via the engine's projection through the planned blocks (ACWR-capped)) \u2014 at/above the ~CTL 45 a healthy marathon finish needs. That supports **finishing Golden Marathon (A2) healthy**; the engine re-reads this each block as measured fitness moves. Projected finish **2:09:55\u20132:49:24** (median 2:28:21) \u2014 the range narrows as runs land.",
+    "projected_ctl": 103,
     "verdict": "finish"
   },
   "mode": "race",
@@ -4464,8 +4474,8 @@
       "resilience"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 121.1,
-    "end_ctl": 91.7,
+    "end_atl": 116.6,
+    "end_ctl": 91.8,
     "start": "2026-08-24",
     "weeks": [
       {
@@ -4474,27 +4484,27 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 85.6,
+          "intent_km": 86.6,
           "note": null,
-          "ratio": 0.952,
-          "sheet_km": 81.5,
-          "training_km": 81.5
+          "ratio": 0.95,
+          "sheet_km": 82.3,
+          "training_km": 82.3
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 103.46,
+        "eq_km": 104.26,
         "frozen": false,
         "intent": "Peak \u2014 marathon-specific: long-fast resilience + VO\u2082 maintenance",
-        "intent_km": 85.6,
+        "intent_km": 86.6,
         "intent_runs": 5,
-        "km": 81.5,
+        "km": 82.3,
         "limits": {
           "acwr": {
             "basis": "L",
             "binds": false,
             "ceiling": 1.25,
-            "headroom": 0.18,
-            "laid": 1.07,
+            "headroom": 0.16,
+            "laid": 1.09,
             "unit": "ratio"
           },
           "binding": "chronic",
@@ -4502,42 +4512,42 @@
             "basis": "L",
             "binds": true,
             "ceiling": 5.0,
-            "headroom": 0.0,
-            "laid": 5.0,
+            "headroom": 0.01,
+            "laid": 4.99,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 39.86,
-            "headroom": 5.3,
-            "laid": 34.56,
+            "ceiling": 37.52,
+            "headroom": 7.56,
+            "laid": 29.96,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 139.11,
-            "headroom": 35.65,
-            "laid": 103.46,
+            "ceiling": 139.63,
+            "headroom": 35.37,
+            "laid": 104.26,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
-            "binds": false,
-            "ceiling": 210,
-            "headroom": 62,
-            "km": 30.6,
-            "laid": 148,
-            "max_km": 35.0,
+            "binds": true,
+            "ceiling": 150,
+            "headroom": 25,
+            "km": 26.0,
+            "laid": 125,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 30.5,
-            "headroom": -0.1,
-            "laid": 30.6,
+            "ceiling": 28.5,
+            "headroom": 2.5,
+            "laid": 26.0,
             "unit": "km"
           },
           "regime": "assertive",
@@ -4559,13 +4569,14 @@
             "unit": "weeks"
           }
         },
-        "long": 23,
-        "peak_acwr": 1.321,
+        "long": 24,
+        "long_max_capped": true,
+        "peak_acwr": 1.269,
         "phase": "peak",
-        "proj_acwr": 1.321,
-        "proj_acwr_flat": 1.07,
-        "proj_acwr_soft": 1.07,
-        "proj_ctl": 91.7,
+        "proj_acwr": 1.269,
+        "proj_acwr_flat": 1.091,
+        "proj_acwr_soft": 1.091,
+        "proj_ctl": 91.8,
         "quality": [
           {
             "component": "vo2max",
@@ -4587,17 +4598,18 @@
             "zone": "marathon"
           }
         ],
+        "race_type": "half",
         "role": "build",
         "runs": 5,
         "sessions": [
           {
             "date": "2026-08-24",
             "kind": "easy",
-            "km": 12.1,
-            "minutes": 61,
+            "km": 13.9,
+            "minutes": 70,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 101.3
+            "trimp": 116.2
           },
           {
             "component": "vo2max",
@@ -4786,38 +4798,39 @@
           {
             "date": "2026-08-27",
             "kind": "easy",
-            "km": 13.7,
-            "minutes": 69,
+            "km": 15.7,
+            "minutes": 79,
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 113.8
+            "trimp": 130.6
           },
           {
             "date": "2026-08-29",
             "kind": "easy",
-            "km": 10.7,
-            "minutes": 54,
+            "km": 12.3,
+            "minutes": 62,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 88.8
+            "trimp": 101.8
           },
           {
             "component": "resilience",
             "date": "2026-08-30",
             "kind": "long_mp",
-            "km": 30.6,
-            "minutes": 148,
-            "note": "long-fast resilience run \u2014 104min easy base + 44min @ MP finish",
+            "km": 26.0,
+            "long_max_capped": true,
+            "minutes": 125,
+            "note": "long-fast resilience run \u2014 81min easy base + 44min @ MP finish \u2014 held to the half-marathon long-run limit (26 km or 2 h 30 min, the shorter)",
             "pace_zone": "4:28/km marathon",
             "reps": [
               {
                 "detail": "easy aerobic base",
                 "effort": "easy_base",
-                "km": 20.7,
-                "minutes": 104,
+                "km": 16.1,
+                "minutes": 81,
                 "pace_zone": "5:02/km easy",
-                "trimp": 171.6,
+                "trimp": 133.7,
                 "zone": "easy"
               },
               {
@@ -4830,13 +4843,13 @@
                 "zone": "marathon"
               }
             ],
-            "trimp": 264.0,
+            "trimp": 226.1,
             "zone": "marathon"
           }
         ],
         "start": "2026-08-24",
         "strides": 2,
-        "trimp_total": 711.0,
+        "trimp_total": 717.8,
         "wk": 1
       }
     ]
@@ -4847,8 +4860,8 @@
       "resilience"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 136.3,
-    "end_ctl": 102.5,
+    "end_atl": 136.7,
+    "end_ctl": 102.7,
     "start": "2026-11-16",
     "weeks": [
       {
@@ -4857,20 +4870,20 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 94.3,
+          "intent_km": 94.4,
           "note": null,
-          "ratio": 0.95,
-          "sheet_km": 89.6,
-          "training_km": 89.6
+          "ratio": 0.952,
+          "sheet_km": 89.9,
+          "training_km": 89.9
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 113.88,
+        "eq_km": 114.3,
         "frozen": false,
         "intent": "Peak \u2014 marathon-specific: long-fast resilience + VO\u2082 maintenance",
-        "intent_km": 94.3,
+        "intent_km": 94.4,
         "intent_runs": 5,
-        "km": 89.6,
+        "km": 89.9,
         "limits": {
           "acwr": {
             "basis": "L",
@@ -4880,29 +4893,29 @@
             "laid": 1.11,
             "unit": "ratio"
           },
-          "binding": "long_step",
+          "binding": "chronic",
           "chronic": {
             "basis": "L",
-            "binds": false,
+            "binds": true,
             "ceiling": 5.0,
-            "headroom": 0.08,
-            "laid": 4.92,
+            "headroom": 0.0,
+            "laid": 5.0,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
             "ceiling": 44.64,
-            "headroom": 6.26,
-            "laid": 38.38,
+            "headroom": 6.04,
+            "laid": 38.6,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 151.05,
-            "headroom": 37.17,
-            "laid": 113.88,
+            "ceiling": 151.31,
+            "headroom": 37.01,
+            "laid": 114.3,
             "unit": "eq-km"
           },
           "long_max": {
@@ -4910,7 +4923,7 @@
             "binds": false,
             "ceiling": 210,
             "headroom": 44,
-            "km": 34.1,
+            "km": 34.2,
             "laid": 166,
             "max_km": 35.0,
             "unit": "min"
@@ -4919,8 +4932,8 @@
             "basis": "L",
             "binds": false,
             "ceiling": 34.2,
-            "headroom": 0.1,
-            "laid": 34.1,
+            "headroom": 0.0,
+            "laid": 34.2,
             "unit": "km"
           },
           "regime": "assertive",
@@ -4943,12 +4956,12 @@
           }
         },
         "long": 26,
-        "peak_acwr": 1.33,
+        "peak_acwr": 1.331,
         "phase": "peak",
-        "proj_acwr": 1.33,
-        "proj_acwr_flat": 1.112,
-        "proj_acwr_soft": 1.112,
-        "proj_ctl": 102.5,
+        "proj_acwr": 1.331,
+        "proj_acwr_flat": 1.113,
+        "proj_acwr_soft": 1.113,
+        "proj_ctl": 102.7,
         "quality": [
           {
             "component": "vo2max",
@@ -4980,7 +4993,7 @@
             "minutes": 67,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 110.2
+            "trimp": 111.1
           },
           {
             "component": "vo2max",
@@ -5187,12 +5200,12 @@
           {
             "date": "2026-11-19",
             "kind": "easy",
-            "km": 14.9,
-            "minutes": 75,
+            "km": 15.1,
+            "minutes": 76,
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 123.9
+            "trimp": 124.9
           },
           {
             "date": "2026-11-21",
@@ -5201,43 +5214,43 @@
             "minutes": 59,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 96.6
+            "trimp": 97.4
           },
           {
             "component": "resilience",
             "date": "2026-11-22",
             "kind": "long_mp",
-            "km": 34.1,
+            "km": 34.2,
             "minutes": 166,
-            "note": "long-fast resilience run \u2014 118min easy base + 48min @ MP finish",
+            "note": "long-fast resilience run \u2014 117min easy base + 49min @ MP finish",
             "pace_zone": "4:28/km marathon",
             "reps": [
               {
                 "detail": "easy aerobic base",
                 "effort": "easy_base",
-                "km": 23.4,
-                "minutes": 118,
+                "km": 23.2,
+                "minutes": 117,
                 "pace_zone": "5:02/km easy",
-                "trimp": 194.7,
+                "trimp": 193.0,
                 "zone": "easy"
               },
               {
-                "detail": "48min @ marathon pace finish",
+                "detail": "49min @ marathon pace finish",
                 "effort": "work",
-                "km": 10.7,
-                "minutes": 48,
+                "km": 11.0,
+                "minutes": 49,
                 "pace_zone": "4:28/km marathon",
-                "trimp": 100.8,
+                "trimp": 102.9,
                 "zone": "marathon"
               }
             ],
-            "trimp": 295.5,
+            "trimp": 295.9,
             "zone": "marathon"
           }
         ],
         "start": "2026-11-16",
         "strides": 2,
-        "trimp_total": 781.9,
+        "trimp_total": 785.0,
         "wk": 1
       }
     ]
@@ -5340,7 +5353,7 @@
     ],
     "clipped_by_acwr": false,
     "end_atl": 72.0,
-    "end_ctl": 69.5,
+    "end_ctl": 69.7,
     "start": "2026-09-14",
     "weeks": [
       {
@@ -5368,8 +5381,8 @@
             "basis": "L",
             "binds": false,
             "ceiling": 1.25,
-            "headroom": 0.6,
-            "laid": 0.65,
+            "headroom": 0.61,
+            "laid": 0.64,
             "unit": "ratio"
           },
           "binding": "acwr",
@@ -5377,23 +5390,23 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 15.92,
-            "laid": -10.92,
+            "headroom": 16.01,
+            "laid": -11.01,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 44.93,
-            "headroom": 34.43,
+            "ceiling": 38.95,
+            "headroom": 28.45,
             "laid": 10.5,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 134.5,
-            "headroom": 99.4,
+            "ceiling": 135.54,
+            "headroom": 100.44,
             "laid": 35.1,
             "unit": "eq-km"
           },
@@ -5410,8 +5423,8 @@
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 33.7,
-            "headroom": 23.2,
+            "ceiling": 28.6,
+            "headroom": 18.1,
             "laid": 10.5,
             "unit": "km"
           },
@@ -5433,12 +5446,12 @@
           }
         },
         "long": 10,
-        "peak_acwr": 0.764,
+        "peak_acwr": 0.761,
         "phase": "recovery",
-        "proj_acwr": 0.764,
-        "proj_acwr_flat": 0.645,
-        "proj_acwr_soft": 0.645,
-        "proj_ctl": 70.8,
+        "proj_acwr": 0.761,
+        "proj_acwr_flat": 0.643,
+        "proj_acwr_soft": 0.643,
+        "proj_ctl": 71.0,
         "quality": [],
         "role": "recovery",
         "runs": 4,
@@ -5520,23 +5533,23 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 6.26,
-            "laid": -1.26,
+            "headroom": 6.33,
+            "laid": -1.33,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 44.93,
-            "headroom": 28.43,
+            "ceiling": 38.95,
+            "headroom": 22.45,
             "laid": 16.5,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 134.5,
-            "headroom": 79.6,
+            "ceiling": 135.54,
+            "headroom": 80.64,
             "laid": 54.9,
             "unit": "eq-km"
           },
@@ -5553,8 +5566,8 @@
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 33.7,
-            "headroom": 17.2,
+            "ceiling": 28.6,
+            "headroom": 12.1,
             "laid": 16.5,
             "unit": "km"
           },
@@ -5576,12 +5589,12 @@
           }
         },
         "long": 16,
-        "peak_acwr": 1.035,
+        "peak_acwr": 1.032,
         "phase": "recovery",
-        "proj_acwr": 1.035,
-        "proj_acwr_flat": 0.835,
-        "proj_acwr_soft": 0.835,
-        "proj_ctl": 69.5,
+        "proj_acwr": 1.032,
+        "proj_acwr_flat": 0.833,
+        "proj_acwr_soft": 0.833,
+        "proj_ctl": 69.7,
         "quality": [],
         "role": "recovery",
         "runs": 5,
@@ -5675,8 +5688,8 @@
       "economy"
     ],
     "clipped_by_acwr": false,
-    "end_atl": 67.8,
-    "end_ctl": 81.7,
+    "end_atl": 67.9,
+    "end_ctl": 82.1,
     "start": "2026-08-31",
     "weeks": [
       {
@@ -5685,27 +5698,27 @@
           "adherence_basis": "sheet_km",
           "diverge": false,
           "governor_basis": "intent_km",
-          "intent_km": 61.0,
+          "intent_km": 62.0,
           "note": null,
           "ratio": 0.987,
-          "sheet_km": 60.2,
-          "training_km": 60.2
+          "sheet_km": 61.2,
+          "training_km": 61.2
         },
         "clipped": false,
         "elapsed": false,
-        "eq_km": 64.7,
+        "eq_km": 65.7,
         "frozen": false,
         "intent": "Taper \u2014 drop volume, keep sharpness",
-        "intent_km": 61.0,
+        "intent_km": 62.0,
         "intent_runs": 5,
-        "km": 60.2,
+        "km": 61.2,
         "limits": {
           "acwr": {
             "basis": "L",
             "binds": false,
             "ceiling": 1.25,
-            "headroom": 0.25,
-            "laid": 1.0,
+            "headroom": 0.27,
+            "laid": 0.98,
             "unit": "ratio"
           },
           "binding": "acwr",
@@ -5713,42 +5726,42 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 10.33,
-            "laid": -5.33,
+            "headroom": 9.95,
+            "laid": -4.95,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 44.93,
-            "headroom": 29.43,
-            "laid": 15.5,
+            "ceiling": 38.95,
+            "headroom": 23.25,
+            "laid": 15.7,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 139.11,
-            "headroom": 74.41,
-            "laid": 64.7,
+            "ceiling": 139.63,
+            "headroom": 73.93,
+            "laid": 65.7,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 132,
-            "km": 15.5,
-            "laid": 78,
-            "max_km": 35.0,
+            "ceiling": 150,
+            "headroom": 71,
+            "km": 15.7,
+            "laid": 79,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 33.7,
-            "headroom": 18.2,
-            "laid": 15.5,
+            "ceiling": 28.6,
+            "headroom": 12.9,
+            "laid": 15.7,
             "unit": "km"
           },
           "regime": "assertive",
@@ -5768,13 +5781,13 @@
             "unit": "weeks"
           }
         },
-        "long": 18,
-        "peak_acwr": 1.26,
+        "long": 19,
+        "peak_acwr": 1.226,
         "phase": "taper",
-        "proj_acwr": 0.988,
-        "proj_acwr_flat": 0.997,
-        "proj_acwr_soft": 0.997,
-        "proj_ctl": 86.4,
+        "proj_acwr": 0.992,
+        "proj_acwr_flat": 0.984,
+        "proj_acwr_soft": 0.984,
+        "proj_ctl": 86.9,
         "quality": [
           {
             "component": "ssmax",
@@ -5787,17 +5800,18 @@
             "zone": "threshold"
           }
         ],
+        "race_type": "half",
         "role": "taper",
         "runs": 5,
         "sessions": [
           {
             "date": "2026-08-31",
             "kind": "easy",
-            "km": 12.1,
-            "minutes": 61,
+            "km": 12.3,
+            "minutes": 62,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 101.1
+            "trimp": 103.1
           },
           {
             "component": "ssmax",
@@ -5932,36 +5946,36 @@
           {
             "date": "2026-09-03",
             "kind": "easy",
-            "km": 12.9,
-            "minutes": 65,
+            "km": 13.3,
+            "minutes": 67,
             "note": "easy run + 2\u00d74\u20136 strides",
             "pace_zone": "5:02/km easy",
             "strides": 2,
-            "trimp": 107.2
+            "trimp": 110.9
           },
           {
             "date": "2026-09-05",
             "kind": "easy",
-            "km": 10.7,
-            "minutes": 54,
+            "km": 10.9,
+            "minutes": 55,
             "note": "easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 88.6
+            "trimp": 90.4
           },
           {
             "component": "economy",
             "date": "2026-09-06",
             "kind": "long",
-            "km": 15.5,
-            "minutes": 78,
+            "km": 15.7,
+            "minutes": 79,
             "note": "long easy run",
             "pace_zone": "5:02/km easy",
-            "trimp": 128.0
+            "trimp": 130.4
           }
         ],
         "start": "2026-08-31",
         "strides": 2,
-        "trimp_total": 505.0,
+        "trimp_total": 514.9,
         "wk": 1
       },
       {
@@ -5998,41 +6012,41 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 9.69,
-            "laid": -4.69,
+            "headroom": 9.82,
+            "laid": -4.82,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 44.93,
-            "headroom": 23.83,
+            "ceiling": 38.95,
+            "headroom": 17.85,
             "laid": 21.1,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 139.11,
-            "headroom": 84.91,
+            "ceiling": 139.63,
+            "headroom": 85.43,
             "laid": 54.2,
             "unit": "eq-km"
           },
           "long_max": {
             "basis": "L",
             "binds": false,
-            "ceiling": 210,
-            "headroom": 160,
+            "ceiling": 150,
+            "headroom": 100,
             "km": 9.9,
             "laid": 50,
-            "max_km": 35.0,
+            "max_km": 26.0,
             "unit": "min"
           },
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 33.7,
-            "headroom": 23.8,
+            "ceiling": 28.6,
+            "headroom": 18.7,
             "laid": 9.9,
             "unit": "km"
           },
@@ -6055,13 +6069,14 @@
           }
         },
         "long": 10,
-        "peak_acwr": 1.201,
+        "peak_acwr": 1.199,
         "phase": "taper",
-        "proj_acwr": 0.829,
-        "proj_acwr_flat": 0.927,
-        "proj_acwr_soft": 0.696,
-        "proj_ctl": 81.7,
+        "proj_acwr": 0.827,
+        "proj_acwr_flat": 0.926,
+        "proj_acwr_soft": 0.697,
+        "proj_ctl": 82.1,
         "quality": [],
+        "race_type": "half",
         "role": "race",
         "runs": 3,
         "sessions": [
@@ -6108,7 +6123,7 @@
     ],
     "clipped_by_acwr": false,
     "end_atl": 86.2,
-    "end_ctl": 96.4,
+    "end_ctl": 96.5,
     "start": "2026-11-23",
     "weeks": [
       {
@@ -6145,23 +6160,23 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 11.29,
-            "laid": -6.29,
+            "headroom": 11.36,
+            "laid": -6.36,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 49.89,
-            "headroom": 32.99,
+            "ceiling": 50.18,
+            "headroom": 33.28,
             "laid": 16.9,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 151.05,
-            "headroom": 83.57,
+            "ceiling": 151.31,
+            "headroom": 83.83,
             "laid": 67.48,
             "unit": "eq-km"
           },
@@ -6178,8 +6193,8 @@
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 37.5,
-            "headroom": 20.6,
+            "ceiling": 37.6,
+            "headroom": 20.7,
             "laid": 16.9,
             "unit": "km"
           },
@@ -6203,10 +6218,10 @@
         "long": 20,
         "peak_acwr": 1.263,
         "phase": "taper",
-        "proj_acwr": 0.979,
+        "proj_acwr": 0.978,
         "proj_acwr_flat": 0.996,
         "proj_acwr_soft": 0.996,
-        "proj_ctl": 96.2,
+        "proj_ctl": 96.4,
         "quality": [
           {
             "component": "ssmax",
@@ -6466,23 +6481,23 @@
             "basis": "L",
             "binds": false,
             "ceiling": 5.0,
-            "headroom": 4.78,
-            "laid": 0.22,
+            "headroom": 4.83,
+            "laid": 0.17,
             "unit": "CTL/wk"
           },
           "eq_session": {
             "basis": "S",
             "binds": false,
-            "ceiling": 49.89,
-            "headroom": 7.69,
+            "ceiling": 50.18,
+            "headroom": 7.98,
             "laid": 42.2,
             "unit": "eq-km"
           },
           "eq_week": {
             "basis": "A",
             "binds": false,
-            "ceiling": 151.05,
-            "headroom": 72.85,
+            "ceiling": 151.31,
+            "headroom": 73.11,
             "laid": 78.2,
             "unit": "eq-km"
           },
@@ -6499,8 +6514,8 @@
           "long_step": {
             "basis": "L",
             "binds": false,
-            "ceiling": 37.5,
-            "headroom": 26.8,
+            "ceiling": 37.6,
+            "headroom": 26.9,
             "laid": 10.7,
             "unit": "km"
           },
@@ -6523,12 +6538,12 @@
           }
         },
         "long": 11,
-        "peak_acwr": 1.465,
+        "peak_acwr": 1.464,
         "phase": "taper",
-        "proj_acwr": 0.894,
-        "proj_acwr_flat": 1.041,
-        "proj_acwr_soft": 0.688,
-        "proj_ctl": 96.4,
+        "proj_acwr": 0.893,
+        "proj_acwr_flat": 1.04,
+        "proj_acwr_soft": 0.687,
+        "proj_ctl": 96.5,
         "quality": [],
         "role": "race",
         "runs": 3,

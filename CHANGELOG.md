@@ -10,6 +10,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.92.0] - 2026-11-21
+
+### Added
+
+- **The long-run limit follows the race the week builds toward.** The base, build and peak phases size a week
+  from fitness, not from the race, so a build toward a half marathon grew its long run toward marathon length.
+  The one limit (35 km or 3 h 30 min at the run's own planned pace, whichever comes first) held only in the
+  assertive plan and was set for a marathon. It is now set by the race: half marathon 26 km or 2 h 30 min,
+  10 km 22 km or 2 h, 5 km 20 km or 1 h 45 min. The marathon stays at 35 km or 3 h 30 min, and so do a custom
+  race and weeks with no race. In the test plan with a half marathon followed by a marathon, the half's build
+  laid 27.7 km and its peak week 30.6 km; they now lay 25.9 km and 26.0 km. A half marathon 14 weeks out with a
+  marathon 3 weeks later, and one 12 weeks out with a marathon 6 weeks later, lay as in 0.91.1. The kilometres
+  a held run loses move to the week's easy runs in the assertive plan, so the week's load is unchanged there,
+  except in a week with a single run.
+- **The shorter races' limits hold in both plans.** The conservative plan had no long-run limit before; it now
+  holds the long run and every easy run to the half, 10 km or 5 km limit, and an easy run the limit cuts names the
+  limit in its note. The conservative plan adds no run day, so what the runs cannot carry is held back, not moved:
+  a week whose runs reach the limit is lighter, and a chip reads "runs at the long-run limit · -X km" (new
+  week and session field `limit_shed_km`, in the public view; it describes the prescription). For a marathon the
+  conservative plan still has no long-run limit.
+- **A shorter race's weeks keep the marathon's limit when a marathon build runs through them.** A shorter race's
+  weeks take the most generous limit among the race their taper serves and every later race that has no build of
+  its own: a later segment with no base block and fewer than 8 weeks of bridge and peak runs on from this build.
+  A half marathon a few weeks before a marathon no longer caps the marathon's build. A bridge as long as a cycle
+  (a race marked subordinate always gets one, however long its runway) counts as its own build, so the race before
+  it keeps its own limit.
+- **Assertive shorter-race weeks hold the easy runs to the minutes limit.** On a half, 10 km or 5 km week the easy
+  runs are held to the limit's minutes whatever other cap is in force (an away week could lay easy runs past the
+  time limit), and a long run with a marathon-pace finish is held to the race's own limit after rounding. A held
+  long run a minute (plus rounding) under the limit now reads as held.
+- **Each week of a plan toward a half marathon, 10 km or 5 km carries the race type.** It is kept in the private
+  plan only and is not in the public view (the self-test that walks the public view now also walks a
+  half-marathon road). A two-race road gives each segment its own race's limit, and a
+  recovery block leads toward the next race, so it takes that race's limit.
+- **The held run's note and the limits panel name the race's limit.** The note reads, for example, "held to the
+  half-marathon long-run limit (26 km or 2 h 30 min, the shorter)". The limits panel and the week badge's tooltip
+  show the week's own numbers. Marathon notes read as before.
+- Self-test `long-run-by-race` covers the limit per race, both plans, two-race roads and the chain walk, the
+  conservative caps and the shed marker, the rounding guards, the marathon-pace step-down, the held-flag
+  tolerance, and the assertive easy runs' minute cap including an away week.
+
+### Changed
+
+- **Sources.** The half marathon's 26 km follows Fokkema et al. 2020, who followed 556 half-marathoners: a
+  longest run over 21 km went with a finish about 4 minutes faster than one of 15 to 21 km, with less slowing in
+  the race and no more injuries. That top band is open-ended, so 26 km is a judgement above the 21 km line.
+  The 2 h 30 min is Daniels' cap on any long run (150 minutes or 25 % of the week, whichever is less). We found
+  no study that measured the 10 km or the 5 km; their limits are judgements set on the generous side, so this
+  limit does not hold back a runner the other ceilings allow. Only the marathon's 35 km rests on observational
+  studies; its time limit is a judgement inside the coaching range.
+- Any plan with no half marathon, 10 km or 5 km race is identical to 0.91.1. Of the ten golden plans, the two
+  that changed are the two with a half marathon. Marathon plans do not change.
+
+### Credit
+
+- The idea of limiting the long run by race distance comes from Andrel666's fork of the public repository
+  ([pull request #3](https://github.com/Andrel666/sparinghorse/pull/3)). It was rebuilt here from the idea, not
+  merged, and the limits differ.
+
 ## [0.91.1] - 2026-11-21
 
 ### Fixed
