@@ -28,8 +28,8 @@ the quick start; MANUAL.md covers using the app.
 
 - **The private box locks itself**: a passphrase, a login page, a 30-day session cookie, and a
   first-boot page that serves nothing else until a passphrase exists (§2). That is a second
-  wall, not a reason to expose it: everything it holds — the Runalyze token, the Claude key, Suunto
-  tokens, blood markers, readiness notes, a one-click full-database download — still deserves a
+  wall, not a reason to expose it: everything it holds — integration credentials, blood markers,
+  readiness notes, a one-click full-database download — still deserves a
   proxy in front. **Never publish port 8770 to a network you do not fully trust.** The compose file
   publishes no ports at all; the proxy reaches the containers by service name over two Docker
   networks — `sparinghorse-edge` (the private box) and `sparinghorse-edge-public` (the public and

@@ -19,7 +19,7 @@ capability matrix are in the [README](README.md); this is the longer how-to behi
 4. [Getting your data in](#4-getting-your-data-in)
 5. [Setting objectives](#5-setting-objectives)
 6. [Reading the dashboard, panel by panel](#6-reading-the-dashboard-panel-by-panel)
-7. [The AI layer](#7-the-ai-layer)
+7. [Deterministic decisions](#7-deterministic-decisions)
 8. [Sending the plan to a Suunto watch (optional)](#8-sending-the-plan-to-a-suunto-watch-optional)
 9. [Sending the plan to a COROS watch (optional)](#9-sending-the-plan-to-a-coros-watch-optional)
 10. [Cadence playlists (optional)](#10-cadence-playlists-optional)
@@ -66,8 +66,8 @@ ahead** — past weeks frozen exactly as you lived them, future weeks re-periodi
   (long-run-jump cap, tissue limiter, chronic-growth cap). The plan follows your *measured* form;
   nothing is unlocked by adherence bookkeeping.
 
-You operate it by keeping your data synced and your objectives current. The engine does the rest. The
-optional AI layer only narrates and parses (and no longer appears in the Plan section); it never overrides the deterministic safety logic.
+You operate it by keeping your data synced and your objectives current. The engine does the rest.
+Every plan number and readiness decision comes from deterministic rules over your local data.
 
 > **What you inherit if you are not the author.** Most of the numbers in the engine are the sport's
 > published consensus (Daniels' pace zones, the acute:chronic band, the 10 % long-run rule, the 80/20
@@ -90,8 +90,6 @@ optional AI layer only narrates and parses (and no longer appears in the Plan se
 - **Runalyze Premium** + a **Personal API token** — generate at `runalyze.com/settings/personal-api`.
   Sparing Horse reads your activities and Runalyze's computed shape/effort metrics; it does not replace
   Runalyze, it builds on it.
-- **Anthropic API key** *(optional)* — enables the natural-language layer. Leave it blank and every AI
-  feature stays dormant; the deterministic engine is unaffected.
 
 You can supply both **in the app's Settings window** (recommended — see [§14](#14-settings-and-secrets)); no
 file editing is required for day-to-day use.
@@ -119,7 +117,7 @@ file editing is required for day-to-day use.
 | `sparinghorse-demo` | 8770 | `SH_DEMO=1`, the full console over a synthetic athlete on its own volume, restored hourly. Optional. |
 
 **Why separate containers and not one with a toggle?** The public container has no token and a
-query-only DB connection, so it cannot sync, write, or call the AI. The split is the security boundary;
+query-only DB connection, so it cannot sync or write. The split is the security boundary;
 see [§13](#13-the-privacy-model).
 
 ### Install it as an app (PWA)
@@ -396,8 +394,6 @@ The Plan section reads top to bottom as a dashboard:
   Conservative, with the reason; open it for its source, which opens as wide as the strip too), the pace chips with **Where these come from** (Daniels; Davis on LT1; the plan's pace
   note), and the "Plan rebuilt" stamp.
 
-The AI controls (Explain this plan, the free-text adjustment box, goal parsing and the A-race advice button)
-are no longer in the Plan section; their code stays in the app until SH-88 removes it with its backend.
 Watch for:
 
 - **Regime badge (conservative / assertive)** — the strip shows which posture it's in, with the reason.
@@ -628,8 +624,8 @@ decoupling); the Pace↔HR coherence line above tracks exactly that, and on easy
 intervals the opposite caveat applies: HR lags the effort, so pace leads.
 
 ### Readiness
-A daily **green / amber / red** verdict. It flags stop-the-run / cardiac-type symptoms deterministically (no
-AI needed to catch them) and, on red, halts the plan and tells you to see a doctor. The public view shows the
+A daily **green / amber / red** verdict. It flags stop-the-run / cardiac-type symptoms
+deterministically and, on red, halts the plan and tells you to see a doctor. The public view shows the
 *verdict only* — the inputs are redacted.
 
 Below the plan, in the **Training load** section, the **acute : chronic** tracker gauges this week's load
@@ -682,23 +678,23 @@ and the zone model are stripped server-side, so the band simply doesn't render t
 
 ---
 
-## 7. The AI layer
+## 7. Deterministic decisions
 
-Set `ANTHROPIC_API_KEY` (or add a Claude key in Settings) and four capabilities wake up:
+Every plan number and readiness verdict is computed locally from your data and inspectable rules.
+All planning and check-in computation stays on your instance; no external coaching service is needed.
 
-- **Natural-language objectives** — "sub-45 10k in October" → a structured race.
-- **Multi-A adjudication advice** — guidance on how to treat closely-spaced A-races.
-- **Plain-language plan narration** — narrates the engine's numbers (it explains, it does not invent — it
-  is fed the computed plan, not asked to design one).
+The controls are structured and explicit:
 
-The controls for the first three (the goal-parse row, the A-race advice button and "Explain this plan") are no
-longer in the Plan section; the code stays until SH-88 removes it with its backend.
+- **Race entry** — name, distance type, date, priority, optional goal and optional gun time in **Edit races**.
+- **Competing races** — choose each race's A/B/C priority directly; the engine periodizes from those choices.
+- **Plan reasoning** — the re-plan diff names what changed, each week's limit rows name what holds the week,
+  and the source panels explain the rule and the evidence behind its number.
+- **Readiness** — HRV, legs, sleep and the stop-symptom control feed the green/amber/red decision. A curated
+  deterministic check also catches stop-the-run and cardiac-type phrases in the optional note.
+- **Adjustments** — away days re-lay the week around dates you cannot run. A stop symptom creates a medical
+  hold that stays in force until you explicitly clear it after medical clearance.
 
-- **Qualitative check-ins** — "knee's a bit sore" → the engine *eases*; it never pushes.
-
-**The guardrail that never bends:** the readiness gate's stop-symptom and medical-hold logic is
-deterministic. The AI can soften a routine check-in toward "take it easy", but it **cannot** talk the engine
-out of a red/halt. Blank key = every one of these is dormant and the deterministic engine is identical.
+Session reflections remain notes against the day; they do not silently rewrite future training.
 
 ---
 
@@ -917,7 +913,7 @@ operationalisation, tuned on one athlete, not prescriptions from these authors.
 The private and public containers **share one `./data` DB**, so the hard rule is: **anything written to the
 shared DB is readable by the public container.** Sparing Horse is built around that constraint:
 
-- **Secrets never touch the shared DB.** Tokens and the Claude key live in a **private-only** secrets store
+- **Secrets never touch the shared DB.** Integration credentials live in a **private-only** secrets store
   (`SH_SECRETS_DB`, default `./secrets`) mounted *only* to the private container. The public box has no
   tokens.
 - **The music module is private-only, where it is installed at all.** Your listening history, your
@@ -926,7 +922,7 @@ shared DB is readable by the public container.** Sparing Horse is built around t
   the route map (GPS), blood/health markers, the per-run HR effort detail, the readiness inputs, and the
   post-race reckoning all return 403 / are sanitized — the public mirror physically cannot serve them.
 - **Read-only is enforced at the connection.** The public container uses a query-only DB connection and 403s
-  every mutation; it cannot sync, write, delete, or call the AI.
+  every mutation; it cannot sync, write or delete.
 
 - **The public payloads are allowlists, not subtractions.** Each public resource has a named list of
   the fields it serves, plus a register of the ones withheld — so a new field is absent
@@ -953,10 +949,10 @@ The decision line: *training shape + plan* can be public; *medical / location / 
 
 The **Settings** window (private container only) is where you configure the app without editing files.
 It has one tab per concern, each with its own **Save** that writes only the fields changed on that tab
-(and any key pasted into it): **Athlete** (context, age, LTHR, units, the week's shape, away days),
-**Connections** (the Runalyze, Claude and Suunto keys, the watch link, the AI switches), **Music** (only
-when the optional music module is installed: Spotify, last.fm and ListenBrainz, the matching knobs, the
-library) and **Console** (access, system, links, backup and export). The blocks:
+(and any key pasted into it): **Athlete** (age, LTHR, units, the week's shape, away days),
+**Connections** (Runalyze and watch credentials), **Music** (only when the optional music module is
+installed: Spotify, last.fm and ListenBrainz, the matching knobs, the library) and **Console** (access,
+system, links, backup and export). The blocks:
 
 - **Console access** — how this session is signed in (the passphrase, or a proxy identity when
   `SH_TRUST_PROXY_AUTH` is on), **Change passphrase** (signs every other device out, keeps this one) and
@@ -967,28 +963,20 @@ library) and **Console** (access, system, links, backup and export). The blocks:
   and its age, and the Cloudflare Access team and audience tag the console has seen on incoming tokens
   (with whether the login bypass is on). To skip the passphrase behind Access, run
   `sh prepare_env.sh --from-container` on the host and recreate the container (DEPLOY.md §2).
-- **AI features** — three switches, each saying what it sends to Anthropic when a Claude key is
-  set: *plan narration* (the computed plan summary and the athlete context), *goal parsing and race
-  advice* (the typed goal and the objectives list), and *check-in judgment and free-text adjustments* (the
-  check-in note, energy and sleep answers, HRV state, today's session, and anything typed into "Tell the
-  horse"). The last one is **off until switched on**; off, the deterministic readiness gate and the
-  stop-symptom catch still run and the buttons say why they are disabled.
-
-- **Connections & keys** — set your **Runalyze token**, (optional) **Claude API key**, and — if you
-  want the plan on your wrist ([§8](#8-sending-the-plan-to-a-suunto-watch-optional)) — the three
-  **Suunto** values (client id, client secret, subscription key) plus the **Connect** button. They are
+- **Connections & keys** — set your **Runalyze token** and, if you want the plan on your wrist
+  ([§8](#8-sending-the-plan-to-a-suunto-watch-optional)), the three **Suunto** values (client id,
+  client secret, subscription key) plus the **Connect** button. They are
   written to the private-only secrets store, **encrypted at rest** (`SH_SECRET_KEY`, or a key file
   beside the store), applied live (no restart), and **write-only**: the UI shows
   whether a key is configured and whether it currently **validates** ("✓ in use · valid" / "✗ key rejected"),
-  but never echoes the secret back. The Claude key check uses a zero-token metadata call. Each stored
-  key also shows a short **fingerprint** (`fp a1b2c3d4`) — the first eight hex characters of its
+  but never echoes the secret back. Each stored key also shows a short **fingerprint** (`fp a1b2c3d4`) — the first eight hex characters of its
   SHA-256. It is one-way, so it says *which* value is in the box without describing it, which is how
   you confirm a rotation landed ("configured" looks identical before and after). Check it
   against your own copy with `printf %s "$KEY" | sha256sum | cut -c1-8`. Typing into several key
   fields and saving one leaves the others' text alone.
-- **Personalization** — athlete context (one line injected into AI prompts), a house link for the header
-  widget, an optional house back-link, the timezone, and your age (a cold-start prior the engine uses
-  before your runs supply the numbers). These are non-secret and stored in the DB.
+- **Personalization** — a house link for the header widget, an optional house back-link, the timezone,
+  and your age (a cold-start prior the engine uses before your runs supply the numbers). These are
+  non-secret and stored in the DB.
 - **Manual LTHR (bpm)** — your lactate-threshold heart rate from a field test. When set, it overrides the
   data-derived estimate everywhere the app anchors on LTHR (the effort monitor's ceilings, the HR-zone
   band, the LT1 cross-check). It **ages out**: a fresh entry (≤6 weeks) outranks the derived read, then
@@ -1077,10 +1065,9 @@ API keys and tokens are **never** included in either file — they live in a sep
 | Plan is in *maintenance* mode | No objective set. Add an A-race under **Edit races** in the Plan section heading. |
 | Fitness looks inflated, a banner mentions a duplicate | A duplicate upload. Open the banner link and resolve it; the de-duplicated model already excludes it from CTL. |
 | CTL from the chart ≠ the shape snapshot by a point or two | Expected seam — local running reconstruction vs. Runalyze's all-sport snapshot. Not a bug. |
-| AI buttons are disabled / "add a Claude API key" | No Anthropic key. Add one in **Settings → Connections & keys** (optional — the engine runs without it). |
 | A trail run didn't reach the plan | Running-family activities (trail/treadmill) are included; check the activity's sport matches. Non-runs are excluded. |
 | Public site won't sync | The public container has no token and a query-only connection. Sync from the private instance. |
-| Want to verify the engine | Run `python SparingHorse.py selftest` (or `/selftest`, private only) — the deterministic battery. It runs as its own process against a database snapshot, so the rest of the site keeps working while it does. The language-model checks are opt-in (`SH_SELFTEST_LLM=1`). |
+| Want to verify the engine | Run `python SparingHorse.py selftest` (or `/selftest`, private only) — the deterministic battery. It runs as its own process against a database snapshot, so the rest of the site keeps working while it does. No network or paid credentials are needed. |
 
 ---
 

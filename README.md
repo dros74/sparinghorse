@@ -25,7 +25,7 @@ One small Flask app. The optional public/private split (see *Run with Docker*) d
 sees and what only you see behind your own login. The public showcase shows a slice; the console has
 everything.
 
-**The engine (deterministic, no AI required)**
+**The deterministic engine**
 - **Current shape.** VO₂max, CTL/ATL (fitness/fatigue) and ACWR, read from your Runalyze data.
 - **Objective-driven plan.** Re-base → Base → Build → Peak → Taper toward a goal race. Every week is
   governed: a hard ACWR ceiling, long-run step and length limits and a biomechanical-load brake (see *How the plan
@@ -100,18 +100,13 @@ everything.
   Spotify Premium and a Spotify developer app of your own; last.fm and ListenBrainz are optional.
   Song tempos come from ReccoBeats. Private container only.
 
-**AI layer** *(optional: set `ANTHROPIC_API_KEY`; blank means dormant, the engine is unaffected)*
-- Natural-language objectives ("sub-45 10k in October"), advice on closely spaced A-races, plain-language
-  plan narration, and qualitative check-ins ("knee's a bit sore" eases the engine, never pushes it).
-
 **Self-hosting**
 - **Owner login.** The private console locks itself. On first boot it serves only a *set a passphrase*
   page (or takes `SH_PASSPHRASE` from the environment), then a login page and a 30-day session per
   device. A verified proxy identity skips the login (`SH_TRUST_PROXY_AUTH=1`): a Cloudflare Access JWT
   checked against the team's keys, or `X-Forwarded-User` from inside `SH_PROXY_CIDR`.
 - **Keys stay encrypted.** The secrets store is encrypted at rest (`SH_SECRET_KEY`, or a key file beside
-  it). The AI layer has three switches in Settings that name what each one sends; check-in judgment is
-  off until switched on.
+  it). Key values are write-only in Settings; the console shows provenance and a short fingerprint.
 - **Backup and export.** A one-click consistent database snapshot and a portable JSON export of
   everything that cannot be rebuilt from Runalyze, with a restore command for a fresh instance. Keys are
   never included.
@@ -131,11 +126,9 @@ everything.
 | Durability, efficiency, zones (HR-derived) | — | ✅ |
 | Sync · Backfill · Settings · Backup | — | ✅ |
 | Add / remove / re-prioritize objectives | list only | ✅ |
-| AI features (parse · adjudicate · explain · check-in) | — | ✅ *(with key)* |
 
 The public container runs `SH_READONLY=1` with **no tokens** and a query-only DB connection. It cannot
-sync, write, or call the AI, and the medical and location endpoints are withheld server-side, not just
-hidden in the UI.
+sync or write, and the medical and location endpoints are withheld server-side, not just hidden in the UI.
 
 ## Manual
 Setup, the first-run checklist, the daily and weekly workflow, and how to read every panel are in
@@ -145,8 +138,6 @@ Setup, the first-run checklist, the daily and weekly workflow, and how to read e
 - **Runalyze Premium** and a **Personal API token** (generate at `runalyze.com/settings/personal-api`).
   The app reads your activities and Runalyze's computed shape and effort metrics; it does not replace
   them.
-- **Anthropic API key** *(optional)*, for the AI layer: natural-language objectives, clamped qualitative
-  adjustments, readiness judgment, plan narration. Blank keeps the AI features dormant.
 - **Suunto partner-app keys** *(optional)*, for the watch push: register your own app at
   `apizone.suunto.com` (partner program) and paste its client id, secret and subscription key in
   Settings.
@@ -202,8 +193,8 @@ On a host where Docker needs root (a Synology NAS, for instance), prefix the com
 Compose reads `.env` for the whole file whatever service you name: if `.env` is root-owned, a non-root
 `docker compose` fails with a permission error before it looks at any service.
 
-The demo carries **no credentials**: no Runalyze token, no Claude key, no secrets-store mount. On top of
-that, `_demo_guard` refuses these requests, each for its own reason:
+The demo carries **no credentials** and no secrets-store mount. On top of that, `_demo_guard` refuses
+these requests, each for its own reason:
 
 | Refused | Why |
 |---|---|
@@ -213,7 +204,7 @@ that, `_demo_guard` refuses these requests, each for its own reason:
 | `GET /api/backup/db`, `GET /api/export/json` | a full-database snapshot per call and a JSON dump of every table; the data is synthetic, the CPU and bandwidth are not |
 | `POST /api/health` | a lab value and its note would be shown to the *next* visitor's Body tab (the read stays open so the tab renders) |
 | `private_url`, `house_url`, `house_name` | the only settings displayed to the *next* visitor: the defacement and open-redirect surface |
-| `tz`, `athlete_context` | the process clock, and prose that reaches the next visitor and every prompt |
+| `tz` | the process clock, which a visitor must not move for everyone else |
 
 Everything else runs: regenerate, check in, objectives, availability, adjustments, rest-day and
 long-run-day preferences, manual LTHR and age. Status reads (`GET /api/secrets`, `GET /api/suunto/status`,
@@ -221,24 +212,13 @@ long-run-day preferences, manual LTHR and age. Status reads (`GET /api/secrets`,
 64 KB request-body cap, a per-address rate limit on writes and on the backup/export downloads, and one
 demo reseed per ten seconds across all visitors (see *Configuration*).
 
-**The plan explainer** is the one feature a demo cannot run live. It needs a Claude key, and a public host
-should not hold one. Bake the narration once, wherever your key already lives, and the demo serves that
-text flagged as a sample:
-
-    SH_DB=demo/sparinghorse.db python SparingHorse.py demo-bake
-
-Without it the panel says that the AI layer is not wired up on the demo box and that everything else on
-screen is computed by the deterministic engine.
-
 ## Configuration (env)
 | Var | Purpose |
 |---|---|
 | `RUNALYZE_TOKEN` | Runalyze Personal API token (required on the writable instance) |
-| `ANTHROPIC_API_KEY` | enable the LLM layer (optional) |
 | `SH_PORT` | listen port (default 8770) |
 | `SH_TZ` / `SH_SYNC_AT` / `SH_SCHEDULE` | nightly-sync timezone / time / on-off |
 | `SH_SEED_OBJECTIVE` | seed a first race on a fresh DB (`label\|date\|type\|target\|priority`) |
-| `SH_ATHLETE_CONTEXT` | one-line context injected into the LLM prompts (e.g. returning from injury) |
 | `SH_ATHLETE_AGE` / `SH_MANUAL_LTHR` | age in years; a field-tested lactate-threshold HR (Settings overrides both) |
 | `SH_LONG_RUN_DAY` / `SH_REST_DAY_RANK` | the shape of the week: one weekday, and a ranked list of rest days (`fri,mon,wed`); Settings overrides |
 | `SH_TAPER_WEEKS` | taper length before an A-race: `2` or `3` weeks; empty = automatic (3 on a road of 16 weeks or more, else 2); Settings overrides |
@@ -254,7 +234,6 @@ screen is computed by the deterministic engine.
 | `SH_SECRETS_DB` / `SH_SECRETS_KEY_FILE` | where the secrets store and its key file live (compose: `/secrets`) |
 | `SH_TRUST_PROXY_AUTH` / `SH_CF_ACCESS_TEAM` / `SH_CF_ACCESS_AUD` / `SH_PROXY_CIDR` | skip the login for a verified proxy identity (Cloudflare Access JWT, or a forwarded user from inside the CIDR) |
 | `SH_COOKIE_SECURE` | `0` only for a plain-http LAN box; the session cookie is Secure by default |
-| `SH_AI_NARRATION` / `SH_AI_PARSING` / `SH_AI_JUDGMENT` | env fallbacks for the three AI switches (1/0; Settings overrides; judgment defaults to 0) |
 | `SH_UNITS` | `km` (default) or `mi`: how distances and paces are shown, on every page and box; the engine and the API stay metric (Settings overrides) |
 | `SH_BACKUP_DIR` / `SH_BACKUP_KEEP` / `SH_BACKUP_PUSH` | private box: where nightly snapshots go (compose: `./backups`), how many to keep (7), a command to run after each (inside the container, file in `$SH_BACKUP_FILE`) |
 | `SH_UID` / `SH_GID` | the user the container drops to (default 10001); see DEPLOY.md |
@@ -432,8 +411,8 @@ proper log score, and the record is kept where you can see it.
 can also be run directly, `python sh_selftest.py --db <path> [--json <out>]`, which is what CI does. It is
 also at `/selftest` (private only), where the server runs it as a separate process against a snapshot of
 the database: the site stays usable while a battery runs, the page polls `/api/selftest/status` for
-progress, and a second battery is refused (409). The scenarios that call the language model are opt-in
-(`SH_SELFTEST_LLM=1`, with a key); the default battery is free and deterministic.
+progress, and a second battery is refused (409). Every scenario is deterministic and needs no network
+or paid credentials.
 
 The engine's answers are pinned by golden snapshots in `test/golden/`: ten synthetic scenarios rebuilt at
 a fixed clock and compared byte for byte. A refactor must show no diff; a deliberate change rewrites them
@@ -444,7 +423,7 @@ Features and fixes are recorded in [`CHANGELOG.md`](CHANGELOG.md)
 ([Keep a Changelog](https://keepachangelog.com) + Semantic Versioning).
 
 ## Layout
-    SparingHorse.py     the app: Flask routes, sync, storage, scheduler, the LLM layer
+    SparingHorse.py     the app: Flask routes, sync, storage and scheduler
     sh_engine.py        the plan engine: the deterministic core, importable on its own
     sh_selftest.py      the deterministic self-test battery
     static/             the front end (shell + stylesheet + script)

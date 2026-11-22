@@ -4,8 +4,7 @@
 # on synthetic seed data: a real athlete's database never leaves the private box, so everything here
 # runs against `SparingHorse.py seed`.
 #
-# The battery is deliberately run with the LLM scenarios OFF (they are opt-in behind SH_SELFTEST_LLM
-# since TECH-1), so CI is free, deterministic, and does not depend on a model's mood.
+# Every battery scenario is deterministic and runs without network or paid credentials.
 name: CI
 
 permissions:
@@ -58,7 +57,7 @@ jobs:
       - name: Seed a synthetic database
         run: SH_DB="$RUNNER_TEMP/ci.db" python SparingHorse.py seed
 
-      - name: Battery (LLM scenarios off by default)
+      - name: Deterministic battery
         run: SH_DB="$RUNNER_TEMP/ci.db" python SparingHorse.py selftest
 
       - name: Battery, standalone entry point + JSON report

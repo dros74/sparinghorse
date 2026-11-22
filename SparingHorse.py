@@ -113,12 +113,8 @@ from sh_engine import (
 PORT = int(os.environ.get("SH_PORT", "8770"))
 DB_PATH = Path(os.environ.get("SH_DB", "sparinghorse.db"))
 RUNALYZE_BASE = os.environ.get("RUNALYZE_BASE", "https://runalyze.com/api/v1")
-# The window-settable values (the Runalyze token, the Claude key, the athlete context, the house
-# link, the private URL, the timezone) live in the TECH-4 config snapshot below,
-# not in module globals — `config().runalyze_token`, `config().athlete_context`, and so on.
-# Default to the latest capable model; adaptive thinking + low effort for the light parsing/
-# judgment tasks the engine hands off. Overridable for cost/latency experiments.
-ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-opus-4-8")
+# The window-settable values (the Runalyze token, the house link, the private URL and the timezone)
+# live in the TECH-4 config snapshot below, not in module globals.
 # Public read-only mode (§ two-version deploy): the public container runs with SH_READONLY=1, a
 # read-only DB mount, and NO tokens — so it physically can't sync/write. On top of that the app
 # blocks every mutating endpoint, hides all inputs, and withholds the medical sections (blood
@@ -131,8 +127,8 @@ READONLY = os.environ.get("SH_READONLY", "").lower() in ("1", "true", "yes")
 # because the honest blocker on publishing this project was that nobody could see it work.
 #
 # WHAT A VISITOR MAY DO: regenerate the plan, post a readiness check-in, add or move an objective,
-# mark an away week, propose and apply an adjustment, set rest days and the long-run day, note a
-# session. Everything that makes the engine interesting, against data that belongs to nobody.
+# mark an away week, clear an adjustment, set rest days and the long-run day, and note a session.
+# Everything that makes the engine interesting, against data that belongs to nobody.
 #
 # WHAT IS REFUSED, and why each one (see `_demo_guard`):
 #   · secrets (`/api/secrets`) — a demo box must never accept an API key from a stranger, and must
@@ -152,11 +148,9 @@ DEMO = os.environ.get("SH_DEMO", "").lower() in ("1", "true", "yes")
 # impression the intended one. There is also an explicit `POST /api/demo/reset` for the impatient.
 DEMO_RESET_EVERY_S = int(os.environ.get("SH_DEMO_RESET_EVERY_S", "3600"))
 # On the public page, an optional "Log in" link to the private (Access-protected) console
-# (`config().private_url`); optional house branding — a back-link in the header — in
-# `config().house_url` / `.house_name`; and an optional per-user athlete context injected into the
-# LLM prompts (`config().athlete_context`, e.g. "post-illness rebuild, cleared by my doctor").
-# Empty context = a neutral generic runner. The medical SAFETY net (cardiac/exertional symptom →
-# halt + see a doctor) is always on regardless of what the context says.
+# (`config().private_url`) and optional house branding — a back-link in the header — in
+# `config().house_url` / `.house_name`. The medical safety net (cardiac/exertional symptom → halt
+# and see a doctor) is always on.
 RUNNING_SPORT = "Running"  # the canonical run sport name (used for seed/synthetic inserts)
 
 
@@ -187,25 +181,22 @@ SCHED_STALE_HOURS = 26    # one boundary for boot catch-up, /healthz and the rea
 #    only works while everything shares one module object.
 # So: one immutable snapshot, swapped by a single assignment. A reader takes the snapshot ONCE and
 # reads fields off it — whatever it does next, those fields are all from the same generation. The
-# generation counter is what lets the cached HTTP session and LLM client notice they are stale;
-# before this, `_http()` baked the token into its session headers at first build and never rebuilt
-# it, so a Runalyze token changed in the Settings window kept authenticating REST calls with the OLD
-# token until someone restarted the process. (`_mcp_headers` read the global per call, so MCP picked
-# it up and REST did not — the inconsistency that gives that bug away.)
+# generation counter is what lets the cached HTTP session notice it is stale; before this, `_http()`
+# baked the token into its session headers at first build and never rebuilt it, so a Runalyze token
+# changed in the Settings window kept authenticating REST calls with the OLD token until someone
+# restarted the process. (`_mcp_headers` read the global per call, so MCP picked it up and REST did
+# not — the inconsistency that gives that bug away.)
 RuntimeConfig = namedtuple("RuntimeConfig",
-                           "athlete_context house_url house_name private_url "
-                           "sync_tz runalyze_token anthropic_api_key generation")
+                           "house_url house_name private_url sync_tz runalyze_token generation")
 
 _config_lock = threading.Lock()   # serializes the read-modify-write of a swap, not the reads
 
 _CONFIG = RuntimeConfig(
-    athlete_context=os.environ.get("SH_ATHLETE_CONTEXT", "").strip(),
     house_url=os.environ.get("SH_HOUSE_URL", ""),
     house_name=os.environ.get("SH_HOUSE_NAME", ""),
     private_url=os.environ.get("SH_PRIVATE_URL", ""),
     sync_tz=None,                 # set just below, once ZoneInfo + the parser are defined
     runalyze_token=os.environ.get("RUNALYZE_TOKEN", ""),
-    anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
     generation=0,
 )
 
@@ -1504,10 +1495,8 @@ CREATE TABLE IF NOT EXISTS structcache (
     cached_at   TEXT
 );
 
--- Qualitative adjustments (§6c). The athlete's free-text input ("knee's sore", "travelling")
--- is parsed by the LLM into a bounded directive, CLAMPED by the engine, and applied as a
--- forward window. Stored so the plan stays a pure function of (today, shape, objectives,
--- adjustments) and each change is versioned/diff-able.
+-- Bounded adjustments and medical holds, applied as a forward window. Stored so the plan stays a
+-- pure function of (today, shape, objectives, adjustments) and each change is versioned/diff-able.
 CREATE TABLE IF NOT EXISTS adjustments (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at   TEXT,
@@ -1540,9 +1529,8 @@ CREATE TABLE IF NOT EXISTS ignored_activities (
     created_at TEXT
 );
 
--- §AV — availability: away days the plan must lay AROUND (travel, life). Deterministic UI input
--- (no LLM in the path — must work on a keyless install), date-granular, inclusive range. The
--- layout derives from these rows (constraints-not-edits: the plan stays a pure function of
+-- §AV — availability: away days the plan must lay AROUND (travel, life). Date-granular, inclusive
+-- range. The layout derives from these rows (constraints-not-edits: the plan stays a pure function of
 -- (today, shape, objectives, adjustments, availability)); past rows are naturally inert.
 -- PRIVACY (H7-class): these rows and every derived marker are PRIVATE-ONLY — away dates on the
 -- public box are an empty-house broadcast. The public plan shows only the resulting laid days.
@@ -1556,19 +1544,16 @@ CREATE TABLE IF NOT EXISTS availability (
     removed_at TEXT                -- SH-49: when ✕ cleared it (NULL while active or once put back)
 );
 
--- Self-test harness (§ diagnostics). Each run is one row: summary counts for quick listing
--- + the full JSON report (scenarios with verbatim inputs/outputs). The point is the key-gated
--- §6c paths run in-process on the tokened private instance and capture the *actual* LLM output,
--- so correctness can be judged from structured results instead of relayed by hand.
+-- Self-test harness (§ diagnostics). Each run is one row: summary counts for quick listing plus the
+-- full JSON report (scenarios with verbatim inputs/outputs).
 CREATE TABLE IF NOT EXISTS selftest_runs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at  TEXT,
     source      TEXT,      -- 'server' | 'client' | 'combined'
     passed      INTEGER,
     failed      INTEGER,
-    skipped     INTEGER,   -- scenarios gated out (e.g. llm/* with no key)
-    needs_human INTEGER,   -- scenarios whose output is captured for human/AI judgment
-    llm         INTEGER,   -- was ANTHROPIC_API_KEY available for this run
+    skipped     INTEGER,   -- scenarios gated out
+    needs_human INTEGER,   -- scenarios whose output is captured for human review
     report      TEXT       -- full JSON: {summary, env, scenarios:[...]}
 );
 
@@ -1758,9 +1743,7 @@ def init_db():
     if "removed_at" not in avcols:
         db.execute("ALTER TABLE availability ADD COLUMN removed_at TEXT")
     # Self-healing migration: deactivate any legacy *active* no-op adjustment (multiplier ≥ 1,
-    # no easy-only, no medical) saved before the §6c routing fix — those were reflections that
-    # got stored as an "Active adjustment" and still render a pointless banner. New no-ops are
-    # already blocked at /api/adjustment/apply; this clears the historical ones. Real ease/medical
+    # no easy-only, no medical). Those otherwise render a pointless banner. Real ease/medical
     # adjustments are never touched.
     for row in db.execute("SELECT id, directive FROM adjustments WHERE active=1").fetchall():
         try:
@@ -1919,8 +1902,6 @@ def validate_setting(key, value):
         return False, "cannot contain quotes or angle brackets"
     if key in ("house_url", "private_url") and value and not re.match(r"^https?://", value):
         return False, "must start with http:// or https://"
-    if key.startswith("ai_") and value.strip() and value.strip() not in ("0", "1"):
-        return False, "1 (on) or 0 (off)"
     if key == "units" and value.strip() and value.strip().lower() not in ("km", "mi"):
         return False, "km or mi"
     if key == "tz" and value.strip():
@@ -1979,7 +1960,6 @@ def apply_settings_overrides(db):
     # the config while a save runs sees the whole old snapshot or the whole new one, never the new
     # house URL beside the old house name.
     _config_swap(
-        athlete_context=_resolve_setting(db, SETTINGS_BY_KEY["athlete_context"])[0].strip(),
         house_url=_resolve_setting(db, SETTINGS_BY_KEY["house_url"])[0].strip(),
         house_name=_resolve_setting(db, SETTINGS_BY_KEY["house_name"])[0].strip(),
         private_url=_resolve_setting(db, SETTINGS_BY_KEY["private_url"])[0].strip(),
@@ -2043,9 +2023,9 @@ def save_settings(db, updates):
 
 
 # ── Secrets store (private-only; NEVER the shared ./data DB) ───────────────────
-# The Runalyze token + Claude API key. Unlike SETTINGS_SPEC these are SECRETS, so they live in a
-# SEPARATE store (SH_SECRETS_DB) the deploy mounts ONLY to the private container — the public
-# read-only container shares ./data and would otherwise READ them (the same leak class as §H7). A
+# Unlike SETTINGS_SPEC these are SECRETS, so they live in a SEPARATE store (SH_SECRETS_DB) the
+# deploy mounts ONLY to the private container — the public read-only container shares ./data and
+# would otherwise READ them (the same leak class as §H7). A
 # self-hoster sets them in the private Settings window (no .env edit, no restart) and they apply live.
 # WRITE-ONLY at the API: status (configured + provenance) is returned, never the value back. In
 # READONLY the store is never touched — even a mis-mounted file is ignored on the public box.
@@ -2151,9 +2131,6 @@ def _secrets_migrate():
 SECRET_SPEC = [
     {"key": "runalyze_token", "env": "RUNALYZE_TOKEN", "label": "Runalyze API token",
      "help": "From Runalyze → Settings → Personal API. Required to sync your training data."},
-    {"key": "anthropic_api_key", "env": "ANTHROPIC_API_KEY", "label": "Claude API key",
-     "help": "Optional — turns on AI plan explanations and natural-language adjustments. Without it "
-             "the deterministic engine still does all the planning and safety clamping."},
     # Suunto Cloud API (partner program) — the three app credentials from apizone.suunto.com. All
     # optional: without them the watch push is simply off. The user OAuth tokens are NOT here —
     # they're stored internally (see SUUNTO_TOKENS_KEY) after the one-time Connect authorization.
@@ -2232,18 +2209,13 @@ def secret_status():
 
 
 def apply_secret_overrides():
-    """Resolve the effective (stored → env) secrets and publish them as ONE new config snapshot
-    (TECH-4). The generation it bumps is what makes the cached LLM client AND the cached REST session
-    rebuild, so a key change takes effect live on both. Called at startup and after each save. No-op
-    in READONLY — the public container keeps its empty env and never holds a secret."""
+    """Resolve the effective Runalyze token and publish it as ONE new config snapshot (TECH-4).
+    The generation it bumps makes the cached REST session rebuild, so a token change takes effect
+    live. Called at startup and after each save. No-op in READONLY — the public container keeps its
+    empty env and never holds a secret."""
     if READONLY:
         return
-    # TECH-4 — one swap for both secrets, and the generation it bumps is what makes the cached HTTP
-    # session and LLM client rebuild themselves: no explicit cache-busting to forget. (The old code
-    # reset `_anthropic_client` by hand and never reset `_session`, so a new Runalyze token reached
-    # MCP — which reads it per call — but not REST, which had baked it into the session headers.)
-    _config_swap(runalyze_token=_resolve_secret(SECRET_BY_KEY["runalyze_token"])[0],
-                 anthropic_api_key=_resolve_secret(SECRET_BY_KEY["anthropic_api_key"])[0])
+    _config_swap(runalyze_token=_resolve_secret(SECRET_BY_KEY["runalyze_token"])[0])
 
 
 def save_secret(key, value):
@@ -2276,8 +2248,8 @@ def validate_secret(key):
     """Live validity probe for one secret — lets the Settings window distinguish 'in use & valid' from
     'set but the provider rejected it' and 'not set'. Returns 'valid' | 'invalid' | 'unset' | 'unknown'
     ('unknown' = a network/transient error we can't pin on the key). Cheap: a single authenticated GET
-    with NO generation cost — Runalyze `statistics/current`, Anthropic `GET /v1/models` (key check, not a
-    completion). Always 'unset' in READONLY — the public box never holds a secret to test."""
+    with NO generation cost — Runalyze `statistics/current` for the training-data token. Always
+    'unset' in READONLY — the public box never holds a secret to test."""
     if READONLY or key not in SECRET_BY_KEY:
         return "unset"
     value = _resolve_secret(SECRET_BY_KEY[key])[0]
@@ -2297,17 +2269,6 @@ def validate_secret(key):
             if r.status_code == 200:
                 return "valid"
             return "invalid" if r.status_code in (401, 403) else "unknown"
-        if key == "anthropic_api_key":
-            import anthropic
-            try:
-                # models.list() is a plain GET — validates the key, bills no tokens. max_retries=0 so a
-                # bad key fails fast instead of backing off.
-                anthropic.Anthropic(api_key=value, timeout=8.0, max_retries=0).models.list()
-                return "valid"
-            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-                return "invalid"
-            except Exception:
-                return "unknown"
         if key.startswith("suunto_"):
             # The app credentials only prove themselves in the OAuth dance / an authorised call, so:
             # once CONNECTED we probe the guides list (exercises subscription key + access token);
@@ -4242,24 +4203,69 @@ def health_staleness(series, today=None):
     return {"markers": out, "summary": summary}
 
 
-def _sleep_main_by_date(items):
-    """Runalyze can return several sleep records for one day (naps, split sleep). Attribute each to the
-    morning the athlete WOKE (start + duration) and keep the single longest per wake-date — the main overnight
-    sleep — so the series is one honest point per night. Returns {wake_date_iso: item}."""
+def _sleep_is_nap(it):
+    """A record that starts between 10:00 and 20:00 local time (the datetime carries its own UTC offset)
+    and lasts under 3 hours is a nap. A day sleep of 3 hours or more, such as after a night shift, still
+    counts as the main sleep. An unparseable record is not a nap."""
+    from datetime import datetime as _dt
+    try:
+        hour = _dt.fromisoformat(it.get("datetime")).hour
+        dur = float(it.get("duration"))
+    except (ValueError, TypeError):
+        return False
+    return 10 <= hour < 20 and dur < 180
+
+
+def _sleep_wake_date(it):
     from datetime import datetime as _dt, timedelta as _td
+    dur, dtm = it.get("duration"), it.get("datetime")
+    if not dur or not dtm:
+        return None
+    try:
+        return (_dt.fromisoformat(dtm) + _td(minutes=dur)).date().isoformat()
+    except (ValueError, TypeError):
+        return None
+
+
+def _sleep_is_short(it):
+    """A record under 2 hours is never a night, whatever its start: an evening doze, a short morning doze,
+    or a piece of a night the watch mostly missed. An unparseable duration is not short."""
+    try:
+        return float(it.get("duration")) < 120
+    except (ValueError, TypeError):
+        return False
+
+
+def _sleep_not_night(it):
+    """A nap or a record under 2 hours: kept out of the per-night series."""
+    return _sleep_is_nap(it) or _sleep_is_short(it)
+
+
+def _sleep_main_by_date(items):
+    """Runalyze can return several sleep records for one day (naps, split sleep). Naps (a start between
+    10:00 and 20:00 local and under 3 hours) and records under 2 hours are skipped, so a day with only
+    those has no night's sleep. Each remaining record is attributed to the morning the athlete woke
+    (start + duration) and the single longest per wake date is kept, so the series is one point per
+    night. Returns {wake_date_iso: item}."""
     best = {}
     for it in items or []:
-        dur, dtm = it.get("duration"), it.get("datetime")
-        if not dur or not dtm:
-            continue
-        try:
-            wake = (_dt.fromisoformat(dtm) + _td(minutes=dur)).date().isoformat()
-        except ValueError:
+        wake = _sleep_wake_date(it)
+        if wake is None or _sleep_not_night(it):
             continue
         cur = best.get(wake)
-        if cur is None or dur > cur["duration"]:
+        if cur is None or it["duration"] > cur["duration"]:
             best[wake] = it
     return best
+
+
+def _sleep_nap_only_dates(items):
+    """Wake dates that have at least one nap or record under 2 hours and no night's sleep."""
+    naps = set()
+    for it in items or []:
+        wake = _sleep_wake_date(it)
+        if wake is not None and _sleep_not_night(it):
+            naps.add(wake)
+    return naps - set(_sleep_main_by_date(items))
 
 
 def sync_health_metrics(db, backfill=False):
@@ -4294,7 +4300,8 @@ def sync_health_metrics(db, backfill=False):
         sc = mcp_call("get_sleep_summary", {"start_date": start, "end_date": end.isoformat()})
     except (RunalyzeError, requests.RequestException, KeyError, ValueError, TypeError):
         sc = None
-    for wake, it in _sleep_main_by_date((sc or {}).get("items")).items():
+    sleep_items = (sc or {}).get("items")
+    for wake, it in _sleep_main_by_date(sleep_items).items():
         for field, (marker, tf) in SLEEP_MARKERS.items():
             val = it.get(field)
             if val is None:
@@ -4302,6 +4309,15 @@ def sync_health_metrics(db, backfill=False):
             db.execute("INSERT OR REPLACE INTO health_markers (marker, date, value, source, note) "
                        "VALUES (?,?,?,?,?)", (marker, wake, float(tf(val)), "runalyze", it.get("source") or ""))
             out[marker] = out.get(marker, 0) + 1
+    # A day with only naps or records under 2 h has no night's sleep: drop sleep rows an earlier sync wrote
+    # from them. The window's first date is left alone: the night that woke on it began the evening before
+    # and can fall outside the fetch, so a nap there does not prove the day had no night.
+    sleep_markers = [mk for mk, _tf in SLEEP_MARKERS.values()]
+    for wake in _sleep_nap_only_dates(sleep_items):
+        if wake <= start:
+            continue
+        db.execute("DELETE FROM health_markers WHERE date=? AND source='runalyze' AND marker IN (%s)"
+                   % ",".join("?" * len(sleep_markers)), (wake, *sleep_markers))
     db.commit()
     return out
 
@@ -6604,177 +6620,14 @@ def seed_objectives(db):
         db.commit()
 
 
-# ── LLM adjustment layer (§6c) ───────────────────────────────────────────────
-# Claude owns *language and judgment*; the deterministic engine (§6a) owns the numbers and
-# clamps every suggestion. Design rules for everything in this section:
-#   • OPTIONAL — the whole app must run with no ANTHROPIC_API_KEY. Each entry point degrades
-#     to {"ok": False, "error": ...} and the deterministic paths keep working untouched.
-#   • ADVISORY — the LLM proposes structured data; the engine/user validates before it lands.
-#     We never let the model write the plan or invent numbers outside the guardrails.
-# First capability: parse a runner's natural-language objective into the structured form the
-# engine already validates (§5). More (plan explanation, qualitative readiness/adjustment) build
-# on this same client + JSON-schema helper.
-
-_anthropic_client = None
-_anthropic_gen = -1      # the config generation `_anthropic_client` was built for (TECH-4)
-
-
-def _anthropic():
-    """Lazy Anthropic client. Returns None (never raises) when the SDK isn't installed or no
-    key is set, so the rest of the app is unaffected."""
-    global _anthropic_client, _anthropic_gen
-    cfg = config()
-    if not cfg.anthropic_api_key:
-        return None
-    # TECH-4 — the client belongs to the generation whose key built it, so a key changed in the
-    # Settings window takes effect on the next call rather than at the next restart.
-    if _anthropic_client is None or _anthropic_gen != cfg.generation:
-        try:
-            import anthropic
-            _anthropic_client = anthropic.Anthropic(api_key=cfg.anthropic_api_key)
-            _anthropic_gen = cfg.generation
-        except Exception:
-            return None
-    return _anthropic_client
-
-
-def llm_available():
-    return _anthropic() is not None
-
-
-def ai_enabled(db, feature):
-    """§S5 (0.56.0) — is this AI feature switched on? Settings window → SH_AI_* env → the spec's
-    default (narration and parsing on, judgment OFF: that is the switch that ships the athlete's own
-    words about their body)."""
-    spec = SETTINGS_BY_KEY.get("ai_" + feature)
-    if spec is None:
-        return False
-    v, _ = _resolve_setting(db, spec)
-    return (v or "").strip().lower() in ("1", "true", "yes", "on")
-
-
-def _ai_off(feature):
-    return jsonify(ok=False, ai_off=feature,
-                   error=f"This AI feature ({feature}) is switched off in Settings → AI features. "
-                         f"Nothing was sent."), 403
-
-
-def llm_json(system, user, schema, effort="low", max_tokens=1024):
-    """One structured-output call: returns a dict validated against `schema` (Claude's JSON is
-    constrained by output_config.format), or {"ok": False, "error": ...} on any failure. Kept
-    deliberately small — the engine, not the model, makes the numeric decisions."""
-    client = _anthropic()
-    if client is None:
-        return {"ok": False, "error": "AI features aren't set up — add a Claude API key in Settings"}
-    try:
-        import anthropic
-        resp = client.messages.create(
-            model=ANTHROPIC_MODEL,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-            output_config={"effort": effort,
-                           "format": {"type": "json_schema", "schema": schema}},
-        )
-        if resp.stop_reason == "refusal":
-            return {"ok": False, "error": "LLM declined the request"}
-        text = next((b.text for b in resp.content if b.type == "text"), "")
-        data = json.loads(text)
-        data["ok"] = True
-        return data
-    except anthropic.APIStatusError as e:  # auth, rate-limit, server, etc.
-        return {"ok": False, "error": f"LLM error ({getattr(e, 'status_code', '?')})"}
-    except Exception as e:
-        return {"ok": False, "error": f"LLM error: {e}"}
-
-
-OBJECTIVE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "type": {"type": "string", "enum": ["5k", "10k", "half", "marathon", "custom"]},
-        "label": {"type": "string", "description": "Short race name, e.g. 'Berlin Marathon'."},
-        "date": {"type": "string", "format": "date",
-                 "description": "Race day as YYYY-MM-DD. Resolve relative dates against today."},
-        "target": {"type": "string",
-                   "description": "Goal time like '3:55:00' or 'sub-45:00', or 'finish'."},
-        "priority": {"type": "string", "enum": ["A", "B", "C"],
-                     "description": "A=goal race (full taper/peak); B/C=tune-up."},
-        "interpretation": {"type": "string",
-                           "description": "One short sentence on how you read the request."},
-        "confident": {"type": "boolean",
-                      "description": "False if the date or target had to be guessed."},
-    },
-    "required": ["type", "label", "date", "target", "priority", "interpretation", "confident"],
-    "additionalProperties": False,
-}
-
-
-def parse_objective_nl(text, today=None):
-    """Turn 'sub-45 10k in October' / 'spring marathon, want to BQ' into a structured objective
-    (§6c). Returns the parsed fields for the user to review — it does NOT save; the existing
-    deterministic add path (which periodizes + validates) stays the single writer."""
-    today = today or datetime.now().date().isoformat()
-    system = (
-        "You convert a runner's natural-language race goal into a structured training objective. "
-        f"Today is {today}. Resolve relative dates ('in October', 'spring', 'next month') to a "
-        "concrete YYYY-MM-DD; if only a month/season is given, pick a plausible race day in it and "
-        "set confident=false. type is the distance bucket (use 'custom' for anything non-standard). "
-        "target is a goal time ('3:55:00', 'sub-45:00') or 'finish' if none is stated. priority: "
-        "A=goal race that gets a full taper and peak, B/C=tune-up; default a marathon to A and a "
-        "short race to B unless the runner clearly marks it as their main goal. Keep label short. "
-        "Never invent a target the runner didn't imply — use 'finish'."
-    )
-    out = llm_json(system, text.strip(), OBJECTIVE_SCHEMA, effort="low")
-    if not out.get("ok"):
-        return out
-    # clamp to the engine's enums (belt-and-suspenders; schema already constrains these)
-    if out.get("type") not in ("5k", "10k", "half", "marathon", "custom"):
-        out["type"] = "custom"
-    if out.get("priority") not in ("A", "B", "C"):
-        out["priority"] = "A"
-    return out
-
-
-# Qualitative adjustment (§6c) — the heart of the layer: free-text input the numeric engine
-# can't model → an LLM proposal → CLAMPED by the engine before it touches the plan.
-ADJUSTMENT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "situation": {"type": "string",
-                      "enum": ["niggle_injury", "illness", "travel", "fatigue",
-                               "feeling_good", "life_stress", "other"]},
-        "volume_multiplier": {"type": "number",
-                              "description": "Fraction of planned load to keep over the window, "
-                              "0..1 (0=full rest, 0.5=half, 1=no change). You may only REDUCE or "
-                              "hold — never above 1; the plan already ramps to the ACWR ceiling."},
-        "scope_days": {"type": "integer",
-                       "description": "How many days forward, including today, this applies (1..28)."},
-        "easy_only": {"type": "boolean",
-                      "description": "Force easy effort over the window (drop any quality)."},
-        "medical_flag": {"type": "boolean",
-                         "description": "True if the symptom warrants a doctor — ESPECIALLY a return "
-                         "of being unable to sustain easy effort / having to stop mid-run, or chest "
-                         "pain, dizziness, fainting. When unsure about cardiac/exertional symptoms, "
-                         "err toward true."},
-        "summary": {"type": "string", "description": "One plain sentence: what you changed and why."},
-        "reply": {"type": "string",
-                  "description": "A warm, specific one-or-two-sentence reply spoken to the runner. For "
-                  "a pure reflection (no load change) this is the whole response — acknowledge what they "
-                  "felt and, where it fits, affirm it with the plan's own logic. For a real "
-                  "adjustment, say clearly what you're proposing and why."},
-    },
-    "required": ["situation", "volume_multiplier", "scope_days", "easy_only", "medical_flag",
-                 "summary", "reply"],
-    "additionalProperties": False,
-}
+# ── Bounded adjustments and medical holds ─────────────────────────────────────
+# Directives reduce or hold load inside a bounded window. The engine owns every number.
 
 
 def is_noop_adjustment(d):
-    """True when a directive would change nothing about the forward plan — i.e. it's a
-    reflection ('felt great', 'on plan'), not a real ease/hold/medical signal. The engine
-    can only ever *reduce* load, so multiplier ≥ 1 with no easy-only and no medical flag is a
-    no-op. Such inputs must NOT be saved as an 'active adjustment' (that's the §6c bug that
-    rendered a 1.0 multiplier as 'Load eased to 100% of plan')."""
+    """True when a directive would change nothing about the forward plan. The engine can only
+    reduce load, so multiplier ≥ 1 with no easy-only and no medical flag is a no-op. Such rows
+    must not remain active adjustments."""
     try:
         m = float(d.get("volume_multiplier", 1.0))
     except (TypeError, ValueError):
@@ -6783,9 +6636,9 @@ def is_noop_adjustment(d):
 
 
 def clamp_adjustment(d, today):
-    """The ENGINE's guardrail over the LLM proposal (§6c invariant). Force the directive into
-    safe bounds — multiplier ∈ [0,1] (reduce-only, can never add load past the ACWR-bounded
-    plan), window ∈ [1,28] days, medical flag ⇒ full rest. Returns (directive, clamp_note)."""
+    """Force a directive into safe bounds: multiplier ∈ [0,1] (reduce-only, never adding load
+    past the ACWR-bounded plan), window ∈ [1,28] days, medical flag ⇒ full rest. Returns
+    (directive, clamp_note)."""
     from datetime import timedelta
     notes = []
     try:
@@ -6819,48 +6672,6 @@ def clamp_adjustment(d, today):
     return directive, (" · ".join(notes) if notes else None)
 
 
-def propose_adjustment(text, today=None, easy_pace=None):
-    """§6c — read a masters runner's free-text status and decide what it is. Two outcomes,
-    classified by the engine (not the model) from the clamped directive:
-      • a *reflection* ('felt great', 'missed the joy of finishing') → kind='log': nothing to
-        change, just a warm reply that affirms it with the plan's own logic. Routed to the
-        session journal, never saved as an adjustment.
-      • a real *adjustment* ('knee's sore', 'travelling Mon–Fri') → kind='adjust': a bounded,
-        engine-clamped directive the user confirms via apply.
-    Proposal only — nothing is saved here."""
-    today = today or datetime.now().date().isoformat()
-    pace_line = (
-        f"Their engine-set EASY target is ~{easy_pace}/km — and the plan's premise is that easy days "
-        "habitually run faster than that are really THRESHOLD effort. If they reflect that an "
-        "easier/slower run felt better or more sustainable, AFFIRM it: that's exactly what the plan is "
-        "for. "
-    ) if easy_pace else ""
-    _ctx = config().athlete_context
-    ctx_line = f"Athlete context: {_ctx}. " if _ctx else ""
-    system = (
-        "You read a runner's free-text status. Most days it's a REFLECTION on how a run felt "
-        "(no change needed); sometimes it's a real signal to ease back. "
-        f"Today is {today}. " + ctx_line + pace_line +
-        "You can ONLY ease or hold load (volume_multiplier 0..1) and force easy effort; you CANNOT "
-        "add load — the deterministic engine already ramps to the ACWR ceiling, so a positive "
-        "reflection ('feeling great') keeps them on plan (multiplier 1, easy_only false): it does NOT "
-        "unlock more, and it is NOT an adjustment. Only set multiplier<1 or easy_only=true for a "
-        "genuine reason to back off. Map a real situation to a sensible multiplier and forward window: "
-        "a minor niggle ~0.6 for a few days, illness/fever 0 until better, travel to whatever's "
-        "realistic, general fatigue ~0.7 short. Set medical_flag=true for a stop-the-run exertional "
-        "symptom, chest pain, dizziness or fainting — when unsure about cardiac/exertional "
-        "symptoms, err toward true. Always write `reply` directly to them. You never diagnose or give "
-        "medical advice; you flag and defer to their doctor."
-    )
-    out = llm_json(system, text.strip(), ADJUSTMENT_SCHEMA, effort="low")
-    if not out.get("ok"):
-        return out
-    directive, clamp = clamp_adjustment(out, today)
-    kind = "log" if is_noop_adjustment(directive) else "adjust"
-    return {"ok": True, "kind": kind, "reply": out.get("reply", ""),
-            "note": text.strip(), "directive": directive, "clamp": clamp}
-
-
 def _save_adjustment(db, note, directive):
     """Persist `directive` as the active adjustment, honouring the §H3 dominant medical track:
       • a MEDICAL hold supersedes everything (any prior hold) and becomes the dominant active row;
@@ -6880,304 +6691,6 @@ def _save_adjustment(db, note, directive):
         "VALUES (?,?,?,?,?,1,?)",
         (_now_iso(), note, json.dumps(directive),
          directive["applies_from"], directive["applies_until"], medical))
-
-
-# Readiness judgment (§6c×§6d) — the LLM turns HRV + the check-in (incl. free text) into the
-# amber/red call; the engine keeps a non-softenable FLOOR (the LLM may only escalate caution).
-READINESS_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "verdict": {"type": "string", "enum": ["green", "amber", "red"]},
-        "action": {"type": "string", "description": "One sentence: what to do training-wise today."},
-        "reasons": {"type": "array", "items": {"type": "string"},
-                    "description": "A few short bullets behind the call."},
-        "stop_symptom_detected": {"type": "boolean",
-                                  "description": "True if the free-text note describes having to STOP "
-                                  "mid-run / being unable to sustain easy effort, or chest pain, "
-                                  "dizziness, or fainting — the 2025 exertional-intolerance pattern."},
-    },
-    "required": ["verdict", "action", "reasons", "stop_symptom_detected"],
-    "additionalProperties": False,
-}
-
-
-def _session_brief(session):
-    """§H6 — one line describing today's PRESCRIBED session, for the readiness narrator.
-
-    Without it the narrator was writing the card blind. `llm_readiness` received HRV, legs, sleep and
-    the free-text note and nothing about the day, so on a 4×2min VO₂ day it produced "run as planned
-    at an easy, conversational effort" — green's verb with amber's qualifier, over a session
-    prescribed at interval pace. The runner reads that beside a card that says INTERVAL SESSION."""
-    if not session:
-        return "unknown (no plan for today)"
-    kind = (session.get("kind") or "").replace("_", " ") or "run"
-    if kind == "rest":
-        return "REST — nothing prescribed today"
-    bits = [f"{kind.upper()}"]
-    if session.get("km"):
-        bits.append(f"{session['km']} km")
-    if session.get("pace_zone"):
-        bits.append(f"at {session['pace_zone']}")
-    if session.get("note"):
-        bits.append(f"— {str(session['note'])[:110]}")
-    return " ".join(bits)
-
-
-def llm_readiness(hrv, energy, sleep, note, session=None):
-    """Judgment call from today's signals + free text. Returns the LLM's proposed verdict; the
-    engine (assess_readiness) clamps it to its safety floor before anything is shown."""
-    state = hrv.get("state")
-    hrvtxt = (f"baseline {hrv.get('baseline')} vs normal band {hrv.get('band')} → {state}"
-              if state else "no HRV data")
-    user = (f"HRV: {hrvtxt}\nLegs/energy: {energy}\nSleep: {sleep}\n"
-            f"Today's PRESCRIBED session: {_session_brief(session)}\n"
-            f"Their note: {note.strip() if note else '(none)'}")
-    system = (
-        "You make a daily training-readiness call (green/amber/red) for a runner rebuilding aerobic "
-        "fitness. " + (f"Athlete context: {config().athlete_context}. "
-                       if config().athlete_context else "") +
-        "green=run today's prescribed session AT ITS PRESCRIBED INTENSITY (if it is an interval, "
-        "tempo or marathon-pace session, say so — never tell them to run it easy or conversational; "
-        "that is what amber means, and softening a hard session IS a prescription change you may not "
-        "make), amber=hold (easy only, no progression), red=easy walk or rest. Weigh HRV, "
-        "legs, sleep, and especially their free-text note — that's where nuance the numbers miss shows "
-        "up. You may only ESCALATE caution beyond the obvious; a separate deterministic floor already "
-        "enforces the minimums (one poor signal ⇒ at least amber, two ⇒ at least red), so don't be "
-        "afraid to be cautious. Set stop_symptom_detected=true if the note hints at having to stop "
-        "mid-run / can't sustain easy effort, or any chest pain/dizziness/fainting; err toward true "
-        "for cardiac/exertional signs. Never diagnose; you flag and defer to their doctor. Keep action "
-        "to one sentence."
-    )
-    return llm_json(system, user, READINESS_SCHEMA, effort="low")
-
-
-# Plan explanation (§6c) — narrate the already-computed plan and the *why* behind each change,
-# in plain language. Read-only: the LLM explains the engine's numbers, it never alters them.
-EXPLAIN_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "headline": {"type": "string",
-                     "description": "One plain sentence: current shape → where this plan leads."},
-        "points": {"type": "array", "items": {"type": "string"},
-                   "description": "3–6 short plain-language bullets explaining the plan's logic."},
-        "change_note": {"type": "string",
-                        "description": "What the most recent re-plan/adjustment did and why; "
-                        "empty string if nothing notable changed."},
-    },
-    "required": ["headline", "points", "change_note"],
-    "additionalProperties": False,
-}
-
-
-def _phase_keys(plan):
-    """The phase keys a plan actually carries, in road order, re-base excluded: the §6q keyed phases
-    (chain segments like bridge1/peak1 included), or the classic four for a LEGACY saved plan whose
-    phases carry no keys — the same fallback `_plan_all_weeks` applies."""
-    keys = [ph.get("key") for ph in plan.get("phases", []) if ph.get("key") and ph.get("key") != "rebase"]
-    return keys or ["base", "build", "peak", "taper"]
-
-
-def _phase_block_summary(block):
-    """Compact per-phase view for the explainer (§6f Step F): volume range, the quality kinds the
-    polarized model placed, projected end fitness, and how many weeks are already frozen/done."""
-    if not block or not block.get("weeks"):
-        return None
-    ws = block["weeks"]
-    kms = [w.get("intent_km", w.get("km")) for w in ws]
-    quality = sorted({s["kind"] for w in ws for s in w.get("sessions", []) if s.get("reps")})
-    return {"weeks": len(ws), "km_range": [min(kms), max(kms)] if kms else None,
-            "quality": quality or None, "end_ctl": block.get("end_ctl"),
-            "frozen_done_weeks": sum(1 for w in ws if w.get("frozen"))}
-
-
-def _plan_summary_for_llm(plan, diff):
-    """Compact, grounded view of the engine's plan for the explainer — numbers only, no prose to
-    parrot, so the model explains rather than invents."""
-    # whole-road weeks (every phase, pk-tagged) — an assertive plan has NO re-base weeks, and the
-    # explainer must narrate the road that exists, not an empty Phase 0
-    weeks = [f"{w.get('pk','?')} wk{w['wk']}: {w['km']}km/{w['runs']} runs, end-ACWR~{w.get('proj_acwr')}"
-             + (" [eased]" if w.get("adjusted") else "") + (" [clipped-to-ACWR]" if w.get("clipped") else "")
-             + (" [frozen/done]" if w.get("frozen") else "")
-             for w in _plan_all_weeks(plan)]
-    # `bd7df91` (2026-07-04) moved the week list onto _plan_all_weeks and dropped this binding while the
-    # re-base fields below kept reading it: every /api/plan/explain answered 502 "name 'rb' is not
-    # defined" for seven weeks — invisible to the LLM-gated det on a keyless box (det/plan-summary now
-    # builds this summary without a key). An assertive plan has no re-base: the fields read None.
-    rb = plan.get("rebase") or {}
-    return {
-        "mode": plan.get("mode"),
-        "objective": plan.get("objective"),
-        # drop `estimate_ctl` — the generic optimistic fallback — so the narration can't anchor on
-        # it and inflate the race-day CTL; `projected_race_ctl` (the real chained projection) is the
-        # one authoritative number (§6f Step E/F; caught by the real-key plan-explain self-test).
-        "feasibility": {k: v for k, v in (plan.get("feasibility") or {}).items()
-                        if k != "estimate_ctl"},
-        "phases": plan.get("phases"),
-        "phase_blocks": {k: _phase_block_summary(plan.get(k))      # §6f Step F — the whole phase path,
-                         for k in _phase_keys(plan)},              # chain segments included (0.27.1)
-        "projected_race_ctl": (plan.get("feasibility") or {}).get("projected_ctl"),
-        "shape_now": plan.get("shape"),
-        "rebase_start": rb.get("start"),
-        "rebase_end_ctl": rb.get("end_ctl"),
-        "rebase_end_atl": rb.get("end_atl"),
-        "regime": plan.get("regime"),                # §PRO3 — caution vs assertive build posture + reason
-        "weeks": weeks,
-        "easy_pace": plan.get("pace_zones", {}).get("easy_top"),
-        "engine_note": plan.get("note"),
-        "active_adjustment": plan.get("adjustment"),
-        "last_replan": diff,
-    }
-
-
-# TECH-7 — one narration per (plan, diff, athlete context). `api_plan_explain` was an LLM call PER
-# CLICK on a button whose answer cannot change until the plan does: same plan id, same diff, same
-# prompt, same tokens, same seconds of waiting. The cache key is exactly what the answer depends on —
-# the plan row's id (a regeneration INSERTs a new row, so a new plan is a new key by construction),
-# a digest of the diff argument, and the athlete context, which is interpolated into the system
-# prompt and is the one setting that can change the answer without the plan moving. A FAILED call is
-# never cached: an API hiccup must not be pinned to the plan for the rest of its life. Bounded and
-# in-process — a restart simply re-earns it, which is the right trade for a cache with no correctness
-# duty. Locked by `det/explain-cache`.
-_EXPLAIN_CACHE = {}
-_EXPLAIN_CACHE_MAX = 8
-_explain_lock = threading.Lock()
-
-
-def _explain_key(plan_id, diff, context):
-    payload = json.dumps({"d": diff, "c": context}, sort_keys=True, default=str)
-    return (plan_id, hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16])
-
-
-def explain_plan(db, diff=None, fresh=False):
-    """§6c — plain-language 'why' for the latest plan (and the most recent change).
-
-    Cached by (plan id, diff, athlete context) — see TECH-7 above. `fresh=True` re-rolls: the
-    narration is a generative answer, and the athlete is entitled to ask for another one."""
-    row = db.execute("SELECT id, plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()
-    if not row:
-        return {"ok": False, "error": "no plan yet — generate one first"}
-    key = _explain_key(row["id"], diff, config().athlete_context)
-    if not fresh:
-        with _explain_lock:
-            hit = _EXPLAIN_CACHE.get(key)
-        if hit is not None:
-            out = json.loads(hit)          # a copy per caller: nobody mutates the cached answer
-            out["cached"] = True
-            return out
-    try:
-        plan = json.loads(row["plan"])
-    except (ValueError, TypeError):
-        return {"ok": False, "error": "plan unreadable"}
-    system = (
-        "You explain an already-computed running plan to its owner — a runner rebuilding toward a goal "
-        "race — in plain, warm, concrete language. " +
-        (f"Athlete context: {config().athlete_context}. " if config().athlete_context else "") +
-        "The numbers are FIXED by a deterministic "
-        "sports-science engine: never change, recompute, or invent any; your only job is the 'why'. "
-        "Cover where their current shape sits, why the re-base is easy-dominant (an easy day run faster "
-        "than the easy target is really threshold effort — running slower IS the work), how weekly load "
-        "ramps while projected ACWR stays in the safe band, and where the goal stands "
-        "(finishing healthy vs a time near their PB). Walk the WHOLE phase path in phase_blocks: Base "
-        "grows easy aerobic volume with a light cruise-tempo on-ramp; Build adds the specific work — "
-        "a mid-week VO₂ session plus a marathon-pace finish on the long run, and on the assertive road "
-        "every other Build and Peak week also carries a continuous threshold run on the freshest mid-week "
-        "day, cut from that day's easy run; "
-        "Peak sharpens at race pace; Taper drops volume to arrive fresh. Stress that it stays POLARIZED (~80%+ easy every week — the "
-        "hard work is a small, concentrated slice, never a target to fill). CRITICAL — race-day "
-        "fitness: state ONLY projected_race_ctl, exactly as given. Do NOT compute, extrapolate, or "
-        "estimate CTL growth yourself: a naive 3–4%/week extrapolation is WRONG here because the ACWR "
-        "ceiling caps real growth far below that — which is the whole reason projected_race_ctl is so "
-        "much lower than a back-of-envelope guess, and why the goal is finishing, not a PB. Never cite "
-        "a CTL above projected_race_ctl. (You may mention a phase's end_ctl from phase_blocks when "
-        "walking the path, but the race-day number is projected_race_ctl alone.) If any "
-        "phase shows frozen_done_weeks, note those weeks are completed and carried verbatim — the past "
-        "isn't rewritten, only the road ahead. If regime.mode is "
-        "'assertive', note the plan follows their measured form and rides the safe "
-        "ACWR headroom to build fitness as fast as is safe; if "
-        "'caution', it's the conservative post-illness posture and regime.reason names the medical/"
-        "symptom evidence that triggered it. If last_replan or "
-        "active_adjustment is set, explain what changed and why in change_note (else empty string). "
-        "Encouraging, specific, never medical advice. Keep bullets short."
-    )
-    out = llm_json(system, json.dumps(_plan_summary_for_llm(plan, diff)),
-                   EXPLAIN_SCHEMA, effort="low", max_tokens=1200)
-    if out.get("ok"):                      # only a real answer is worth keeping
-        with _explain_lock:
-            _EXPLAIN_CACHE[key] = json.dumps(out)
-            while len(_EXPLAIN_CACHE) > _EXPLAIN_CACHE_MAX:
-                _EXPLAIN_CACHE.pop(next(iter(_EXPLAIN_CACHE)))      # oldest out first
-    out["cached"] = False
-    return out
-
-
-# Multi-objective conflict adjudication (§6c) — when ≥2 upcoming A-races compete, the LLM advises
-# which should be the true peak and which to demote to a tune-up. ADVISORY: it recommends priority
-# changes; the user applies them, then the deterministic engine periodizes from the result.
-ADJUDICATE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "primary_id": {"type": "integer", "description": "Objective id to treat as the main A-race (the peak)."},
-        "recommendations": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "integer"},
-                    "label": {"type": "string"},
-                    "suggested_priority": {"type": "string", "enum": ["A", "B", "C"]},
-                    "reason": {"type": "string", "description": "One short sentence."},
-                },
-                "required": ["id", "label", "suggested_priority", "reason"],
-                "additionalProperties": False,
-            },
-        },
-        "summary": {"type": "string", "description": "One plain sentence on the call."},
-    },
-    "required": ["primary_id", "recommendations", "summary"],
-    "additionalProperties": False,
-}
-
-
-def adjudicate_objectives(db, today=None):
-    """§6c — judgment over competing A-races. Returns a priority recommendation per objective; the
-    engine still owns periodization (it anchors to the nearest A and demotes the rest to tune-ups)."""
-    today = today or datetime.now().date().isoformat()
-    objs = [dict(r) for r in db.execute(
-        "SELECT id,type,label,date,target,priority FROM objectives "
-        "WHERE status='upcoming' ORDER BY date").fetchall()]
-    future = [o for o in objs if o["date"] > today]
-    if sum(1 for o in future if o["priority"] == "A") < 2:
-        return {"ok": False, "error": "no A-race conflict to adjudicate"}
-    snap = db.execute("SELECT effective_vo2max, fitness FROM shape_snapshots "
-                      "ORDER BY snapshot_date DESC LIMIT 1").fetchone()
-    shape = ({"effective_vo2max": snap["effective_vo2max"], "ctl": snap["fitness"]}
-             if snap else {})
-    for o in future:
-        o["weeks_away"] = max(0, (_date(o["date"]) - _date(today)).days // 7)
-    ctx = {"today": today, "shape": shape,
-           "objectives": [{k: o[k] for k in ("id", "type", "label", "date", "target",
-                                             "priority", "weeks_away")} for o in future]}
-    system = (
-        "You adjudicate competing race goals for a runner rebuilding toward a goal race. " +
-        (f"Athlete context: {config().athlete_context}. " if config().athlete_context else "") +
-        "A true A-race earns a full taper and peak — you CANNOT "
-        "peak for two races within ~4 weeks of each other, so the nearer/secondary one should drop to "
-        "a B/C tune-up subordinated to the main goal. Well-separated A-races (months apart) can stand "
-        "as sequential peaks. Finishing the goal race healthy is the real prize; "
-        "weigh that, the runway, and current shape. Recommend exactly one primary_id (the peak) and a "
-        "suggested_priority + one-line reason for EVERY objective given. Only re-rank the objectives "
-        "provided — never invent races. You advise; the engine periodizes from the priorities they keep."
-    )
-    out = llm_json(system, json.dumps(ctx), ADJUDICATE_SCHEMA, effort="medium", max_tokens=1200)
-    if not out.get("ok"):
-        return out
-    valid_ids = {o["id"] for o in future}
-    out["recommendations"] = [r for r in out.get("recommendations", [])
-                              if r.get("id") in valid_ids
-                              and r.get("suggested_priority") in ("A", "B", "C")]
-    if out.get("primary_id") not in valid_ids:
-        out["primary_id"] = None
-    return out
 
 
 # ── Readiness gate (§6d) ─────────────────────────────────────────────────────
@@ -7219,14 +6732,11 @@ def hrv_signal(db):
             "band": [round(lo, 1), round(hi, 1)]}
 
 
-# §H2 — a deterministic keyword backstop for the free-text readiness note. The LLM net
-# (llm_readiness, below) only runs when a key is configured; the live NAS runs llm:false, so without
-# this the free-text safety catch is DEAD in production and a symptom typed into the note (rather than
-# ticked in the checkbox) sails through green. Curated, high-precision exertional/cardiac phrases.
-# Deliberately NO negation guard: on a cardiac net a missed symptom is the catastrophe and a false
-# halt is merely recoverable, so we bias to catch ("didn't seem bad but my chest got tight and I had
-# to stop" must still fire). The LLM, when present, adds nuance ON TOP of this floor — it can escalate
-# but the floor itself is non-softenable.
+# §H2 — a deterministic keyword backstop for the free-text readiness note. A symptom typed into the
+# note rather than ticked in the checkbox must not sail through green. Curated, high-precision
+# exertional/cardiac phrases. Deliberately NO negation guard: on a cardiac net a missed symptom is
+# the catastrophe and a false halt is merely recoverable, so we bias to catch ("didn't seem bad but
+# my chest got tight and I had to stop" must still fire).
 _STOP_SYMPTOM_PHRASES = (
     "chest pain", "chest tight", "tight chest", "chest pressure", "chest pound",
     "tightness in my chest", "pressure in my chest", "pressure in chest",
@@ -7242,38 +6752,14 @@ _STOP_SYMPTOM_PHRASES = (
 
 def _deterministic_stop_symptom(note):
     """True if the free-text note contains a curated exertional/cardiac stop-symptom phrase.
-    Substring match on the lowercased note; works with no LLM (the production path). See §H2 above."""
+    Substring match on the lowercased note. See §H2 above."""
     if not note:
         return False
     t = note.lower()
     return any(p in t for p in _STOP_SYMPTOM_PHRASES)
 
 
-_SOFTENING_RE = re.compile(r"\b(easy|easily|conversational|gentle|gently|relaxed|comfortable|"
-                           r"comfortably|steady|recovery)\b", re.I)
-_HARD_KINDS = ("interval", "tempo", "threshold", "long_mp", "race", "quality", "fartlek", "hills", "race_pace")
-
-
-def _guard_session_action(text, verdict, session, engine_action):
-    """§H6 — the narration may not soften a hard session that the verdict just cleared.
-
-    ENGINE_SCIENCE §9 lets the LLM narrate and ESCALATE caution, never prescribe. The deterministic
-    clamp above enforces that on the VERDICT; the prose was never checked, so "run as planned at an
-    easy, conversational effort" over a 4×2min VO₂ day passed straight through — a de-facto
-    prescription change wearing a green light. §9's own rule is that a boundary needs a
-    deterministic gate and not a prompt: a prompt is a stress test, not a tooth. So on GREEN with a
-    hard session prescribed, an action that tells the runner to take it easy is dropped for the
-    engine's own wording. Amber and red are untouched — there "easy" is exactly the right word, and
-    the LLM escalating is the behaviour we want."""
-    if verdict != "green" or not text:
-        return text or engine_action
-    kind = ((session or {}).get("kind") or "").lower()
-    if not any(h in kind for h in _HARD_KINDS):
-        return text
-    return engine_action if _SOFTENING_RE.search(text) else text
-
-
-def assess_readiness(db, checkin, session=None):
+def assess_readiness(db, checkin):
     """Combine the HRV signal + the day's check-in → a traffic-light verdict + action.
     GREEN proceed · AMBER hold (keep easy, no progression) · RED rest/walk (and, on a
     returning stop-symptom, HALT the plan and advise the doctor)."""
@@ -7299,7 +6785,7 @@ def assess_readiness(db, checkin, session=None):
                           "and contact your doctor before resuming.",
                 "reasons": ["A 'had-to-stop' exertional symptom was flagged"]}
 
-    if _deterministic_stop_symptom(note):  # §H2 — non-softenable floor, runs with or without the LLM
+    if _deterministic_stop_symptom(note):  # §H2 — non-softenable floor
         return {"verdict": "red", "halt": True, "hrv": hrv,
                 "action": "Stop — your note describes a stop-the-run exertional symptom (chest pain, "
                           "breathlessness, dizziness, fainting, having to stop). Rest and contact your "
@@ -7341,36 +6827,9 @@ def assess_readiness(db, checkin, session=None):
         all_clear = "All signals normal"
     if floor == "green" and evidence == 0:
         action += " No check-in today, so nothing has confirmed it."
-    base = {"verdict": floor, "halt": False, "hrv": hrv, "action": action,
+    return {"verdict": floor, "halt": False, "hrv": hrv, "action": action,
             "reasons": reasons or [all_clear], "source": "engine",
             "signals": signals, "evidence": evidence, "unconfirmed": evidence == 0}
-
-    # §6c judgment layer: the LLM may sharpen/escalate the call (reading the free-text note the
-    # numbers can't), but the engine FLOOR above is never softened.
-    note = (checkin or {}).get("note", "")
-    # §H7 — "not reported" rather than a fabricated "ok": handing the narrator an undeclared value
-    # is the §H6 defect again (a narrator told something that is not a fact will state it as one).
-    llm = (llm_readiness(hrv, energy or "not reported", sleep or "not reported", note, session)
-           if (llm_available() and ai_enabled(db, "judgment")) else None)   # §S5 — off by default
-    if not (llm and llm.get("ok")):
-        return base
-    if llm.get("stop_symptom_detected"):  # free-text safety catch — the §H2 backstop to the check-in stop control
-        return {"verdict": "red", "halt": True, "hrv": hrv,
-                "action": "Stop — your note reads like a stop-the-run exertional symptom. Rest and "
-                          "contact your doctor before resuming.",
-                "reasons": ["AI flagged a possible 'had-to-stop' symptom in your note"],
-                "source": "llm", "engine_floor": floor}
-    sev = {"green": 0, "amber": 1, "red": 2}
-    ai = llm["verdict"] if llm.get("verdict") in sev else floor
-    if sev[ai] >= sev[floor]:   # LLM at least as cautious → adopt its (richer) language
-        return {"verdict": ai, "halt": False, "hrv": hrv,
-                "action": _guard_session_action(llm.get("action") or action, ai, session, action),
-                "reasons": llm.get("reasons") or base["reasons"],
-                "source": "llm", "engine_floor": floor, "ai_verdict": ai,
-                "signals": signals, "evidence": evidence, "unconfirmed": evidence == 0}
-    # LLM tried to soften below the floor → engine holds, but record the disagreement
-    return {**base, "engine_floor": floor, "ai_verdict": ai,
-            "source": "engine (floor held over AI's %s)" % ai}
 
 
 def runs_on_date(db, date):
@@ -7423,19 +6882,6 @@ def todays_session(db, today):
     if today <= last_end:
         return {"kind": "rest", "note": "Rest day — recovery is part of the plan."}
     return {"kind": "post"}  # the road is complete — time to periodize the next phase
-
-
-def latest_easy_pace(db):
-    """The easy-pace string ('7:11') from the most recent plan, or None — fed to the §6c
-    reflection reply so it can affirm 'the athlete's easy target is X, the athlete was running threshold'."""
-    row = db.execute("SELECT plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()
-    if not row:
-        return None
-    try:
-        z = json.loads(row["plan"]).get("pace_zones", {})
-    except (ValueError, TypeError):
-        return None
-    return (z.get("easy_top") or "").replace("/km", "").strip() or None
 
 
 def block_log(db):
@@ -7633,8 +7079,8 @@ def today_readiness(db):
     today = datetime.now().strftime("%Y-%m-%d")
     row = db.execute("SELECT * FROM readiness WHERE date=?", (today,)).fetchone()
     checkin = dict(row) if row else None
-    session = todays_session(db, today)      # §H6 — resolved FIRST: the narrator writes about the day
-    assessment = assess_readiness(db, checkin, session)
+    session = todays_session(db, today)
+    assessment = assess_readiness(db, checkin)
     # §H3 — a flagged exertional symptom persists as a medical HOLD until explicitly cleared (doctor
     # clearance), not just a one-day red light. Surface it as red+halt on any later day — even with no
     # new check-in, or a green one — so the gate never silently reverts to green tomorrow. Applied
@@ -7646,7 +7092,7 @@ def today_readiness(db):
                                 "they've cleared you.",
                       "reasons": ["Active medical hold — awaiting doctor clearance"], "source": "engine"}
     # A green light on a planned rest day means "follow the plan — which today is rest", not
-    # "run the athlete's session". Reword so the action matches the day (engine or LLM source alike). And when
+    # "run the athlete's session". Reword so the action matches the day. And when
     # ACWR is low (clear headroom), surface the §6o BONUS-RUN affordance: an easy run is safe extra
     # aerobic base, not a breach — offered, never prescribed (the governor still caps the week).
     if assessment.get("verdict") == "green" and (session or {}).get("kind") == "rest":
@@ -7871,10 +7317,8 @@ DEMO_BLOCKED_PATHS = ("/api/secrets", "/api/sync", "/api/suunto", "/api/coros", 
 # play with. [[repos-public-private-split]] is why the private URL in particular stays untouchable.
 DEMO_BLOCKED_SETTINGS = ("private_url", "house_url", "house_name",
                          # 0.55.1 (review S9) — `tz` moves the WHOLE PROCESS clock (`time.tzset()`), so
-                         # one visitor could make "today" wrong for everyone until the reset;
-                         # `athlete_context` is prose shown back in Settings to the next visitor and
-                         # injected into every LLM prompt. None of the three shapes the plan.
-                         "tz", "athlete_context")
+                         # one visitor could make "today" wrong for everyone until the reset.
+                         "tz")
 
 
 @app.before_request
@@ -7902,8 +7346,8 @@ def _demo_guard():
         pass
     elif any(p == b or p.startswith(b + "/") for b in DEMO_BLOCKED_PATHS):
         return jsonify(ok=False, demo=True,
-                       error="Not available in the demo — this one talks to a real Runalyze, Suunto "
-                             "or Claude account, or runs the full self-test battery. It works "
+                       error="Not available in the demo — this one talks to a real Runalyze or "
+                             "watch account, or runs the full self-test battery. It works "
                              "normally when you host it yourself."), 403
     # 0.55.1 — a lab value and its free-text note are rendered to the NEXT visitor's Body tab, the
     # same defacement surface as the identity settings. The READ stays open (the tab must render).
@@ -8084,9 +7528,9 @@ def _abuse_guard():
 
 
 # ── §AUTH (0.56.0, review S1) — the private console locks itself ─────────────────────────────
-# Until this release the private box had no authentication of its own: the Runalyze token, the
-# Claude key, the Suunto tokens, the blood markers, the readiness notes and a one-click full-database
-# download were protected only by whatever the operator put in front of the container. One published
+# Until this release the private box had no authentication of its own: the Runalyze token, watch
+# credentials, blood markers, readiness notes and a one-click full-database download were protected
+# only by whatever the operator put in front of the container. One published
 # port was the whole exposure. Now: an owner passphrase (scrypt, stdlib), a signed HttpOnly SameSite
 # session cookie, a login page, a first-boot page that serves nothing else until a passphrase exists,
 # a lockout on wrong attempts, and — with SH_TRUST_PROXY_AUTH — a bypass for a request that carries a
@@ -8988,7 +8432,7 @@ _PV_PROFILE = {"cadence": True, "dist": True, "elevation": True, "error": True, 
 
 # NOT `last_sync` / `last_ok` — an unauthenticated probe must not learn when the nightly runs
 # (TECH-8). api_healthz builds the public booleans itself; this is the gate that keeps them so.
-_PV_HEALTHZ = {"consecutive_failures": True, "db": True, "db_writable": True, "llm": True, "ok": True, "readonly": True,
+_PV_HEALTHZ = {"consecutive_failures": True, "db": True, "db_writable": True, "ok": True, "readonly": True,
                "sync_ok": True, "sync_stale": True, "token_configured": True}
 
 # The COUNTERPART to the specs, and the thing that makes them auditable. "Not in PUBLIC_VIEWS"
@@ -9108,9 +8552,6 @@ _PV_WITHHELD = {
 
     # SH-10 (2026-09-14) — classified as withheld: the allowlist already dropped these; listed so a
     # field in neither list fails det/public-view-coverage-all. Review before publishing any of them.
-    "healthz.ai", "healthz.ai.narration", "healthz.ai.parsing", "healthz.ai.judgment",
-    #                                          — the authenticated private box only; the public/anon
-    #                                          reply returns before this key is ever set.
     "readiness.checkin",                      # the raw check-in row: energy/sleep/note/stop_symptom
     "readiness.assessment.source", "readiness.assessment.reasons", "readiness.assessment.evidence",
     "readiness.assessment.signals", "readiness.assessment.signals.energy",
@@ -9225,7 +8666,7 @@ def healthz():
     fails = _sched_fail_count(db)
     unwritable = db_unwritable()
     out = dict(ok=not unwritable, token_configured=bool(config().runalyze_token), db=DB_PATH.exists(),
-               llm=llm_available(), readonly=READONLY, consecutive_failures=fails)
+               readonly=READONLY, consecutive_failures=fails)
     if not READONLY:     # the public box never reports the private box's write state
         out["db_writable"] = not unwritable
     # 0.56.0 — /healthz stays open (the container's healthcheck and an uptime probe carry no cookie)
@@ -9235,9 +8676,7 @@ def healthz():
         out.update(sync_ok=bool(last_ok),
                    sync_stale=(not last_ok) or _seconds_since(last_ok) > SCHED_STALE_HOURS * 3600)
         return jsonify(public_view("healthz", out)), (200 if out["ok"] else 503)   # §PV — the booleans are the whole allowlist
-    out.update(last_sync=last_sync, last_ok=last_ok, db_unwritable=unwritable,
-               ai={"narration": ai_enabled(db, "narration"), "parsing": ai_enabled(db, "parsing"),
-                   "judgment": ai_enabled(db, "judgment")})
+    out.update(last_sync=last_sync, last_ok=last_ok, db_unwritable=unwritable)
     return jsonify(out), (200 if out["ok"] else 503)
 
 
@@ -9809,8 +9248,8 @@ def api_plandrift():
     finish_drift = [fin_byday[k] for k in sorted(fin_byday)]
 
     # — scorecard: synthesize the four series into one 'who's winning' verdict (§6b, settle the
-    #   score). Deterministic numbers + templated language — the engine owns the score, no LLM
-    #   drifting it. Three axes measured AT TODAY, all against the SAME founding road (the anchor):
+    #   score). Deterministic numbers + templated language. Three axes measured AT TODAY, all against
+    #   the SAME founding road (the anchor):
     #   volume (cumulative km), fitness (CTL), and the race-day projection (anchor vs current plan).
     #   `open` is false on a just-sealed baseline (no drift yet); the race clause is suppressed when
     #   a duplicate upload is inflating the snapshot the current plan seeds from (§6i caveat). —
@@ -10117,33 +9556,9 @@ def api_objectives_add():
     ))
 
 
-@app.post("/api/objectives/parse")
-def api_objectives_parse():
-    """§6c — parse a natural-language goal into structured fields for the user to review.
-    Advisory only: returns the proposal; the user confirms via the normal add path."""
-    d = body()
-    text = (d.get("text") or "").strip()
-    if not text:
-        return jsonify(ok=False, error="say what the goal is"), 400
-    if not ai_enabled(get_db(), "parsing"):            # §S5
-        return _ai_off("parsing")
-    out = parse_objective_nl(text)
-    return jsonify(out), (200 if out.get("ok") else 502)
-
-
-@app.post("/api/objectives/adjudicate")
-def api_objectives_adjudicate():
-    """§6c — advise which competing A-race should be the peak (advisory; not applied)."""
-    if not ai_enabled(get_db(), "parsing"):            # §S5
-        return _ai_off("parsing")
-    out = adjudicate_objectives(get_db())
-    return jsonify(out), (200 if out.get("ok") or out.get("error") == "no A-race conflict to adjudicate" else 502)
-
-
 @app.post("/api/objectives/<int:oid>/priority")
 def api_objectives_priority(oid):
-    """Apply a priority (A/B/C) to an objective and re-periodize — the deterministic follow-through
-    to the LLM's adjudication advice."""
+    """Apply a priority (A/B/C) to an objective and re-periodize."""
     d = body()
     if d.get("priority") not in ("A", "B", "C"):
         return jsonify(ok=False, error="priority must be A, B or C"), 400
@@ -10370,44 +9785,6 @@ def api_availability_restore(avid):
         "UPDATE availability SET active=1, removed_at=NULL WHERE id=?", (avid,)))
 
 
-@app.post("/api/adjustment/propose")
-def api_adjustment_propose():
-    """§6c — read free text and classify it (see propose_adjustment): a reflection comes back
-    kind='log' with a reply (the front-end journals it, no plan change); a real signal comes
-    back kind='adjust' with an engine-clamped directive to confirm. Advisory; not saved."""
-    d = body()
-    text = (d.get("text") or "").strip()
-    if not text:
-        return jsonify(ok=False, error="tell me how it's going"), 400
-    if not ai_enabled(get_db(), "judgment"):          # §S5 — the note stays on this box
-        return _ai_off("judgment")
-    out = propose_adjustment(text, easy_pace=latest_easy_pace(get_db()))
-    return jsonify(out), (200 if out.get("ok") else 502)
-
-
-@app.post("/api/adjustment/apply")
-def api_adjustment_apply():
-    """Confirm a proposal: re-clamp server-side, save as the active adjustment, regenerate.
-    Guards against a no-op (multiplier ≥ 1, no easy-only, no medical) ever being stored as an
-    'active adjustment' — a reflection isn't a load change; it belongs in the session log."""
-    d = body()
-    directive = d.get("directive") or {}
-    note = (d.get("note") or "").strip()
-    if not directive:
-        return jsonify(ok=False, error="nothing to apply"), 400
-    today = datetime.now().date().isoformat()
-    directive, clamp = clamp_adjustment(directive, today)   # never trust the client's numbers
-    if is_noop_adjustment(directive):
-        return jsonify(ok=False, kind="log", error="nothing to adjust — that's a reflection, "
-                       "log it against today's run instead"), 400
-    directive["clamp"] = clamp
-    db = get_db()
-
-    def mutate():
-        _save_adjustment(db, note, directive)  # §H3 dominant medical track (routine spares a hold)
-    return replan(db, mutate)
-
-
 @app.post("/api/adjustment/clear")
 def api_adjustment_clear():
     """Drop the active adjustment and re-plan back to the unadjusted road."""
@@ -10433,7 +9810,7 @@ def api_log():
 @app.post("/api/log/note")
 def api_log_note():
     """Journal a reflection against a day (defaults to today). This is where 'how it felt'
-    lands — it never touches the plan's forward load (that's /api/adjustment)."""
+    lands; it never touches the plan's forward load."""
     d = body()
     note = (d.get("note") or "").strip()
     date = (d.get("date") or datetime.now().strftime("%Y-%m-%d")).strip()
@@ -10498,38 +9875,6 @@ def api_plan_deload():
     if not plan.get("ok"):
         return jsonify(plan), 400
     return jsonify(_plan_for_view(plan))
-
-
-@app.post("/api/plan/explain")
-def api_plan_explain():
-    """§6c — plain-language explanation of the latest plan + the most recent change (advisory).
-
-    §DEMO — a demo box holds no Claude key, and must not: it would be spending someone else's money
-    on strangers, and the key would be sitting on a public host. But "AI features aren't set up — add
-    a Claude API key in Settings" is the wrong thing to show a visitor who came to see whether the
-    feature exists; it reads as broken rather than as absent.
-    So the demo serves a narration BAKED ONCE by the user, on their own box, with their own key
-    (`SparingHorse.py demo-bake`), stored in `meta` and therefore surviving every reset.
-    ⚠ It is flagged `sample: True` and the UI says so. This is the honesty line and it matters: the
-    text a visitor reads is real product output, generated by the real prompt against this same
-    synthetic plan — it is simply not generated for THEM, and pretending otherwise would be a lie
-    about the one feature that is hardest to verify from outside. If nothing has been baked, say that
-    plainly too, rather than inventing an explanation the model never wrote."""
-    d = body()
-    if DEMO:
-        baked = get_meta(get_db(), "demo_explain")
-        if baked:
-            return jsonify(ok=True, text=baked, cached=True, sample=True, demo=True), 200
-        return jsonify(ok=False, demo=True, sample=True,
-                       error="The plan explainer is an optional Claude-powered feature. It is not "
-                             "wired up on this demo box, because a public host should not be holding "
-                             "an API key. Everything else you see — the whole plan, the governors, "
-                             "the projections — is computed by the deterministic engine with no AI "
-                             "involved at all."), 200
-    if not ai_enabled(get_db(), "narration"):          # §S5
-        return _ai_off("narration")
-    out = explain_plan(get_db(), d.get("diff"), fresh=bool(d.get("fresh")))
-    return jsonify(out), (200 if out.get("ok") else 502)
 
 
 def _seed_now(db, plan, today=None):
@@ -10687,7 +10032,7 @@ def api_readiness_post():
     )
     db.commit()
     # §H3 — if THIS check-in flags a stop-symptom (checkbox or the §H2 deterministic note catch),
-    # persist a medical hold (mult 0, parity with the chat-apply path) AND regenerate the plan, so the
+    # persist a full-rest medical hold AND regenerate the plan, so the
     # prescription is actually cut to rest and the halt survives to tomorrow — not just a one-day red
     # tile. Gated on this check-in's own signal (not the assessment's halt, which also reflects an
     # already-active hold), so a later green check-in never silently re-arms or extends the window.
@@ -11328,8 +10673,8 @@ def api_settings_save():
 
 @app.get("/api/secrets")
 def api_secrets():
-    """Status of the Runalyze token + Claude key — configured flag + provenance ONLY, never the value.
-    Private-only via `_private_only_path` (the public container 403s it)."""
+    """Configured flag + provenance for each secret, never the value. Private-only via
+    `_private_only_path` (the public container 403s it)."""
     return jsonify(ok=True, secrets=secret_status())
 
 
@@ -11347,9 +10692,9 @@ def api_secrets_save():
 
 @app.get("/api/secrets/validate")
 def api_secrets_validate():
-    """Live validity of each configured secret — valid / invalid / unset / unknown. A cheap authenticated
-    probe with NO generation cost (Runalyze statistics, Anthropic GET /v1/models). Private-only via
-    `_private_only_path`; the public container 403s it. Probes run CONCURRENTLY so the worst case is one
+    """Live validity of each configured secret — valid / invalid / unset / unknown. A cheap
+    authenticated metadata probe. Private-only via `_private_only_path`; the public container 403s
+    it. Probes run CONCURRENTLY so the worst case is one
     timeout (~8s), not the sum across keys — `validate_secret` touches only module globals + its own
     sqlite connection + the network, so it's safe off the request thread."""
     from concurrent.futures import ThreadPoolExecutor
@@ -11669,9 +11014,9 @@ BACKUP_DIR = Path(os.environ["SH_BACKUP_DIR"]) if os.environ.get("SH_BACKUP_DIR"
 BACKUP_KEEP = max(1, int(os.environ.get("SH_BACKUP_KEEP", "7")))   # 0 makes the rotation slice `[:-0]`, which is `[:0]` — an empty slice that deletes nothing, keeping every snapshot forever instead of none
 BACKUP_PUSH = (os.environ.get("SH_BACKUP_PUSH") or "").strip()
 # §BKENV — the push hook runs with the container's whole environment today; drop the secrets that
-# hook has no business seeing (the Runalyze token, the Claude key, the passphrase and session/secrets
-# store material) so a compromised or careless hook script cannot exfiltrate them alongside the backup.
-BACKUP_HOOK_ENV_DROP = frozenset({"RUNALYZE_TOKEN", "ANTHROPIC_API_KEY", "SH_PASSPHRASE", "SH_SECRET_KEY",
+# hook has no business seeing (the Runalyze token, passphrase and session/secrets store material)
+# so a compromised or careless hook script cannot exfiltrate them alongside the backup.
+BACKUP_HOOK_ENV_DROP = frozenset({"RUNALYZE_TOKEN", "SH_PASSPHRASE", "SH_SECRET_KEY",
                                    "SH_SECRETS_DB", "SH_SECRETS_KEY_FILE"})
 
 
@@ -11972,8 +11317,7 @@ def _selftest_spawn(cats, extra_args=()):
     globals at all, so the app keeps serving normally while a battery runs.
 
     The snapshot is VACUUM INTO, so the scenarios that read the host DB judge THIS instance's real
-    data (its inventory, its shape, its card truth) without any of them being able to write to it.
-    The child inherits the container's environment, so key-gated checks still test THIS box's keys."""
+    data (its inventory, its shape, its card truth) without any of them being able to write to it."""
     st_path = str(Path(__file__).resolve().parent / "sh_selftest.py")
     tmp = Path(tempfile.mkdtemp(prefix="sh-selftest-"))
     # Only a SPAWNED child gets a reaper to clean up after it, so anything that raises between here
@@ -12010,8 +11354,7 @@ def _selftest_reap(handle):
         if handle["out"].exists():
             report = json.loads(handle["out"].read_text(encoding="utf-8"))
         if report is None:                      # the child died before writing a report
-            report = {"created_at": _now_iso(), "source": "server", "env": {"llm": llm_available(),
-                      "readonly": READONLY},
+            report = {"created_at": _now_iso(), "source": "server", "env": {"readonly": READONLY},
                       "summary": {"passed": 0, "failed": 1, "skipped": 0, "needs_human": 0, "total": 1},
                       "scenarios": [{"category": "error", "id": "subprocess", "desc": "the battery "
                                      "process died before writing a report", "passed": False,
@@ -12072,7 +11415,7 @@ def api_selftest_get():
     db = get_db()
     if request.args.get("list"):
         rows = db.execute(
-            "SELECT id, created_at, source, passed, failed, skipped, needs_human, llm "
+            "SELECT id, created_at, source, passed, failed, skipped, needs_human "
             "FROM selftest_runs ORDER BY id DESC LIMIT 50").fetchall()
         return jsonify([dict(r) for r in rows])
     rid = request.args.get("id")
@@ -12150,7 +11493,7 @@ function row(r){
   const detail = r.error ? ("error: "+r.error)
     : (r.output!=null ? JSON.stringify(r.output,null,1) : (r.note||r.got!=null?JSON.stringify(r.got):""));
   const tr=document.createElement("tr");
-  tr.innerHTML=`<td><span class="tag ${tag}">${tag}</span>${r.needs_human?' <span class="flag" title="captured for human/AI judgment">⚑</span>':''}</td>
+  tr.innerHTML=`<td><span class="tag ${tag}">${tag}</span>${r.needs_human?' <span class="flag" title="captured for human review">⚑</span>':''}</td>
     <td><b>${esc(r.category)}/${esc(r.id)}</b><div class="sub">${esc(r.desc||"")}</div></td>
     <td><pre>${esc(detail||"")}</pre></td>`;
   tb.appendChild(tr);
@@ -12161,44 +11504,6 @@ function summarise(s){
 // Render a payload into a detached node and assert expected structure — no side effects.
 function sandbox(html){ const d=document.createElement("div"); d.innerHTML=html; return d; }
 function t(){ return performance.now(); }
-function classify(status, j){
-  // a missing key surfaces as 502 / "not configured" — that's a SKIP, not a FAIL.
-  const noKey = status===502 || (j && j.ok===false && /not configured|ANTHROPIC/i.test(j.error||""));
-  return noKey ? "skip" : null;
-}
-async function chatProbe(){
-  const t0=t();
-  const res=await fetch("/api/adjustment/propose",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({text:"my knee's a bit sore, let me ease off a few days"})});
-  const j=await res.json(); const ms=Math.round(t()-t0);
-  if(classify(res.status,j)) return {category:"client",id:"chat-render",desc:"propose → render-ready reply",skipped:true,note:"no key",ms};
-  const okData = j.ok && ["log","adjust"].includes(j.kind);
-  const node = sandbox(`<div class="adjreply">${(j.reply||"").replace(/</g,"&lt;")}</div>`);
-  const rendered = !!node.querySelector(".adjreply") && (j.reply||"").length>0;
-  return {category:"client",id:"chat-render",desc:"propose → reply renders (kind + non-empty reply)",
-    passed:okData&&rendered,needs_human:true,ms,
-    output:{kind:j.kind,multiplier:j.directive&&j.directive.volume_multiplier,medical:j.directive&&j.directive.medical_flag,reply:j.reply}};
-}
-async function objProbe(){
-  const t0=t();
-  const res=await fetch("/api/objectives/parse",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({text:"sub-4 marathon in Berlin in late September"})});
-  const j=await res.json(); const ms=Math.round(t()-t0);
-  if(classify(res.status,j)) return {category:"client",id:"objective-render",desc:"parse → render-ready",skipped:true,note:"no key",ms};
-  const ok = j.ok && !!j.type;
-  return {category:"client",id:"objective-render",desc:"NL goal parses to structured fields",
-    passed:ok,needs_human:true,ms,output:{type:j.type,priority:j.priority,date:j.date,target:j.target,confident:j.confident}};
-}
-async function explainProbe(){
-  const t0=t();
-  const res=await fetch("/api/plan/explain",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-  const j=await res.json(); const ms=Math.round(t()-t0);
-  if(classify(res.status,j)) return {category:"client",id:"explain-render",desc:"explain → render-ready",skipped:true,note:"no key",ms};
-  if(!j.ok && /no plan/i.test(j.error||"")) return {category:"client",id:"explain-render",desc:"plan explanation",skipped:true,note:"no plan yet",ms};
-  const ok = j.ok && !!j.headline && Array.isArray(j.points) && j.points.length>0;
-  return {category:"client",id:"explain-render",desc:"plan explanation renders (headline + bullets)",
-    passed:ok,needs_human:true,ms,output:{headline:j.headline,points:j.points,change_note:j.change_note}};
-}
 async function readyProbe(){
   const t0=t();
   const res=await fetch("/api/readiness"); const j=await res.json(); const ms=Math.round(t()-t0);
@@ -12216,7 +11521,7 @@ async function readyProbe(){
 }
 async function runClient(){
   tb.innerHTML=""; $("#sum").textContent="running…";
-  const probes=[chatProbe,objProbe,explainProbe,readyProbe]; const scenarios=[];
+  const probes=[readyProbe]; const scenarios=[];
   for(const p of probes){ try{ scenarios.push(await p()); }catch(e){ scenarios.push({category:"client",id:p.name,desc:"probe threw",passed:false,error:String(e)}); } }
   scenarios.forEach(row);
   const res=await fetch("/api/selftest/client",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scenarios})});
@@ -12921,9 +12226,9 @@ try:
 except Exception as e:
     print(f"[settings] startup overlay skipped: {e}")
 _secrets_boot()            # 0.56.0 — store permissions, encryption at rest, SH_PASSPHRASE
-apply_secret_overrides()   # overlay window-set secrets (Runalyze token / Claude key) before the scheduler
+apply_secret_overrides()   # overlay the window-set Runalyze token before the scheduler
 _configure_sessions()      # 0.56.0 — the signed session cookie's key and flags
-# §CLI — a subcommand (restore, selftest, seed, passphrase, access-seen, demo-bake, …) dispatches
+# §CLI — a subcommand (restore, selftest, seed, passphrase, access-seen, …) dispatches
 # below and must not also start the nightly scheduler or the demo boot-seed in this same process:
 # `restore` could race a boot catch-up sync/re-plan/backup rotation while it replaces the DB file,
 # and `selftest` inside the container would run a second scheduler beside the server's. The import
@@ -13014,30 +12319,6 @@ if __name__ == "__main__":
             rep["id"] = st.save_selftest_run(db, rep)
         print(st._selftest_text(rep))
         sys.exit(1 if rep["summary"]["failed"] else 0)
-    if len(sys.argv) > 1 and sys.argv[1] == "demo-bake":   # CLI: SH_DB=demo.db python SparingHorse.py demo-bake
-        # §DEMO — bake the plan narration ONCE, here, with the user's own key, and store it in the
-        # demo database. The demo container then serves that text (flagged as a sample) instead of
-        # asking a stranger to supply an API key, and never makes an LLM call of its own.
-        # Run it wherever the key lives; the demo box needs no key at all, which is the point.
-        with app.app_context():
-            db = get_db()
-            if not llm_available():
-                print("No Claude API key available — set ANTHROPIC_API_KEY (or configure it in "
-                      "Settings) and run this again. Nothing was written.")
-                sys.exit(2)
-            if db.execute("SELECT 1 FROM plans LIMIT 1").fetchone() is None:
-                print("No plan in this database yet. Seed it first:  SH_DB=… python SparingHorse.py seed")
-                sys.exit(2)
-            out = explain_plan(db, None, fresh=True)
-            if not out.get("ok") or not out.get("text"):
-                print(f"The explainer returned no text: {out.get('error')}. Nothing was written.")
-                sys.exit(1)
-            set_meta(db, "demo_explain", out["text"])
-            db.commit()
-            print(f"Baked {len(out['text'])} characters into meta['demo_explain'].")
-            print("The demo will serve this, flagged as a sample. Re-run after changing the plan "
-                  "fixture so the narration still describes what a visitor sees.")
-        sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "golden":     # CLI: python SparingHorse.py golden
         # (Re)write test/golden/*.json from the pinned fixtures. Deliberate act: run it only when an
         # engine change is INTENDED, and quote the resulting diff in the commit message. A refactor

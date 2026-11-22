@@ -15,8 +15,8 @@ resolves exactly where it did before. A later slice can lift a store/settings mo
 that the boundary is written down; doing it in the same move would have made this one unverifiable.
 
 What deliberately did NOT come: `regenerate`, `save_plan` and `resolve_passed_races` (orchestration
-and lifecycle writes — they read `READONLY`, which the battery rebinds on the app module), the LLM
-layer, the readiness gate, §TR's scoring, and everything under a route.
+and lifecycle writes — they read `READONLY`, which the battery rebinds on the app module), the
+readiness gate, §TR's scoring, and everything under a route.
 
 ⏱ THE CLOCK: functions here take `today=` and must answer to it. `datetime` is this module's own
 name, so anything that pins the wall clock has to pin it HERE as well as on the app module —
@@ -52,7 +52,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.93.2"
+ENGINE_VERSION = "0.94.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -103,14 +103,11 @@ def get_meta(db, key, default=None):
 # meta → SH_* env → built-in default. None-vs-"" matters: an ABSENT meta row falls back to env,
 # but a row stored as "" is a deliberate clear (NOT a fallback). The effective value lives in the
 # same module global each read-site already uses (seeded from env at import, overlaid from meta at
-# startup, re-applied on save), so the read-sites stay simple. SECRETS (RUNALYZE_TOKEN,
-# ANTHROPIC_API_KEY) are deliberately NOT here — they stay env-only and are never written to the DB.
+# startup, re-applied on save), so the read-sites stay simple. Secrets are deliberately NOT here —
+# they stay in the private secrets store and are never written to the shared DB.
 # Writes are private-only: the public container's _readonly_guard rejects the mutating POST, so the
 # panel physically can't be used there.
 SETTINGS_SPEC = [
-    {"key": "athlete_context", "env": "SH_ATHLETE_CONTEXT", "label": "Athlete context", "kind": "text",
-     "help": "Injected into the LLM prompts (e.g. 'masters runner returning from injury'). "
-             "The cardiac/exertional-symptom safety net is always on regardless of this text."},
     {"key": "house_url", "env": "SH_HOUSE_URL", "label": "House link — URL", "kind": "url",
      "help": "Optional back-link in the header to your own site (must be http/https). "
              "Empty = no link. Reload to see header changes."},
@@ -132,25 +129,6 @@ SETTINGS_SPEC = [
     {"key": "athlete_age", "env": "SH_ATHLETE_AGE", "label": "Age (years)", "kind": "line",
      "help": "Used only as a cold-start PRIOR before real data exists (HRmax ≈ 208 − 0.7×age, "
              "Tanaka); measured heart-rate data takes over as it lands. Empty = no prior."},
-    # 0.56.0 (review S5) — the AI layer's switches. A Claude key alone used to enable all four
-    # features, and the check-in judgment ships the athlete's own words about their body to a third
-    # party. Each switch names exactly what leaves the box; judgment is OFF until switched on.
-    {"key": "ai_narration", "env": "SH_AI_NARRATION", "label": "AI — plan narration", "kind": "flag",
-     "default": "1",
-     "help": "\"Explain this plan\" sends Anthropic the computed plan summary (phases, weekly loads, "
-             "the projection, any active adjustment) and your athlete context. Nothing from your runs "
-             "or check-ins. On by default once a key is set."},
-    {"key": "ai_parsing", "env": "SH_AI_PARSING", "label": "AI — goal parsing and race advice", "kind": "flag",
-     "default": "1",
-     "help": "Parsing a typed goal sends Anthropic the text you typed; multi-race advice sends your "
-             "objectives list (labels, dates, priorities). On by default once a key is set."},
-    {"key": "ai_judgment", "env": "SH_AI_JUDGMENT", "label": "AI — check-in judgment and free-text adjustments", "kind": "flag",
-     "default": "0",
-     "help": "Sends Anthropic your check-in note, energy and sleep answers, HRV state, today's session, "
-             "the text you type into \"Tell the horse\", and your athlete context. This is the one "
-             "switch that ships your own words about your body, so it is OFF until you turn it on. "
-             "Off, the deterministic readiness gate and the stop-symptom catch still run; only the "
-             "narration of the call and the free-text adjustment chat are unavailable."},
     {"key": "units", "env": "SH_UNITS", "label": "Distance units", "kind": "line", "default": "km",
      "help": "km or mi. The engine plans in kilometres whatever you choose; this changes how every "
              "distance and pace is SHOWN, on every page and box. Reload after saving."},
@@ -704,9 +682,8 @@ def _session_groups(rows):
 
 # ── Plan engine v1 (deterministic; §6) ──────────────────────────────────────
 # Owns the numbers. Pace zones from effective VO2max (Daniels VDOT — validated to
-# reproduce Runalyze's 5k prognosis exactly), session load estimated as TRIMP, weekly
-# progression bounded so projected ACWR stays under the soft cap. The LLM layer (later)
-# only proposes adjustments the engine then clamps to these guardrails.
+# reproduce Runalyze's 5k prognosis exactly), session load estimated as TRIMP, and weekly
+# progression bounded so projected ACWR stays under the soft cap.
 ACWR_SOFT = 1.25   # planning target ceiling (margin under the hard limit)
 ACWR_HARD = 1.30   # never exceed (the model has error near the boundary, §6a-bis)
 # SH-112 — once §JR sheds runs, a lower total can merge load into a less safe lay; step and re-judge.
@@ -3855,10 +3832,10 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
 
 
 def _apply_adjustment(sessions, dt, adj):
-    """Apply a clamped qualitative directive (§6c) to one week's in-window days. Scales planned
-    load by the multiplier (already clamped to [0,1] — reduce-only), forces easy effort if asked,
-    and turns a 0× day into rest. Returns copies + whether this week was touched. The engine,
-    not the LLM, owns these numbers; this only ever lowers load, so the ACWR ceiling is safe."""
+    """Apply a clamped directive to one week's in-window days. Scales planned load by the
+    multiplier (already clamped to [0,1] — reduce-only), forces easy effort if asked, and turns a
+    0× day into rest. Returns copies + whether this week was touched. This only ever lowers load,
+    so the ACWR ceiling is safe."""
     if not adj:
         return {"sessions": sessions, "dt": dt, "touched": False}
     lo, hi, m = adj["applies_from"], adj["applies_until"], adj["volume_multiplier"]

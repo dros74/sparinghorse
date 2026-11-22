@@ -22,9 +22,14 @@ const U = {
   },
   t: (str) => {
     if (SH_UNITS !== "mi" || !str) return str;
+    const dn = n => U.d(+n, /\./.test(n) ? 1 : 0);
     return String(str)
+      // a range converts BOTH ends ("5:30–5:40/km", "18–22 km"), not only the number beside the unit
+      .replace(/(\d+):(\d{2})(\s*[–-]\s*)(\d+):(\d{2})\s*\/km\b/g,
+               (_, m1, s1, sep, m2, s2) => U.p(`${m1}:${s1}`) + sep + U.p(`${m2}:${s2}`) + "/mi")
       .replace(/(\d+):(\d{2})\s*\/km\b/g, (_, m, sec) => U.p(`${m}:${sec}`) + "/mi")
-      .replace(/(\d+(?:\.\d+)?)\s*km\b/g, (_, n) => `${U.d(+n, /\./.test(n) ? 1 : 0)} mi`);
+      .replace(/(\d+(?:\.\d+)?)(\s*[–-]\s*)(\d+(?:\.\d+)?)\s*km\b/g, (_, a, sep, b) => `${dn(a)}${sep}${dn(b)} mi`)
+      .replace(/(\d+(?:\.\d+)?)\s*km\b/g, (_, n) => `${dn(n)} mi`);
   },
 };
 const SH_PAGE = document.body.dataset.page || "dash";   // §RB — "dash" (status) or "runs" (explorer)
@@ -970,14 +975,7 @@ function renderReadiness(d){
   // SH-140 — each label travels with its select, so a narrow row never strands a label at a line end
   const sel=(name,val,opts)=>`<span class="ckpair"><label for="ci_${name}">${name}</label><select id="ci_${name}">`+
     opts.map(([v,t])=>`<option value="${v}" ${v===val?"selected":""}>${t}</option>`).join("")+`</select></span>`;
-  let aiLine="";
-  if(a.source && a.source.startsWith("llm"))
-    aiLine=`🩺 AI judgment${a.engine_floor&&a.engine_floor!==a.verdict?` · engine floor was ${a.engine_floor}`:""}`;
-  else if(a.source && a.source.startsWith("engine ("))
-    aiLine=`engine floor held — AI suggested ${a.ai_verdict}`;
-  const notePh = (LLM_OK&&AI.judgment) ? "Anything else? e.g. “slight cold coming on”, “legs heavy but slept great” — the AI reads this"
-                        : "Note (optional)";
-  const foot=[(a.reasons||[]).join(" · "), hrvTxt, aiLine].filter(Boolean).join("  ·  ");
+  const foot=[(a.reasons||[]).join(" · "), hrvTxt].filter(Boolean).join("  ·  ");
   $("#readiness").innerHTML=
     statusCard(a, foot) +
     plannedSession(d.session) +
@@ -988,7 +986,7 @@ function renderReadiness(d){
             athlete never made. The blank posts as absent, and the card says so. */""}
       ${sel("energy", c.energy||"", [["","Legs: —"],["good","Legs: fresh"],["ok","Legs: ok"],["heavy","Legs: heavy"]])}
       ${sel("sleep", c.sleep||"", [["","Slept: —"],["good","Slept: well"],["ok","Slept: ok"],["poor","Slept: poorly"]])}
-      <input id="ci_note" class="cinote" placeholder="${notePh}" value="${esc(c.note)}">
+      <input id="ci_note" class="cinote" placeholder="Note (optional)" value="${esc(c.note)}">
       <label class="stop" title="Stop-the-run exertional symptom (chest pain, breathlessness, dizziness, fainting) — halts the plan"><input type="checkbox" id="ci_stop" ${c.stop_symptom?"checked":""}> I had to stop / chest symptom</label>
       <button class="primary" id="ciBtn" style="font-size:13px;padding:7px 12px">Save check-in</button>
     </div>`;
@@ -1131,8 +1129,8 @@ function durChartHtml(B, cmpKey){
   let clamped = 0;
   const ticksY = [15, 10, 5, 0].map(v =>
     `<span class="durtick y" style="top:${(Y(v) / 300 * 100).toFixed(2)}%">${v} %</span>`).join("");
-  const ticksX = [18, 22, 26, 30, 34, 38, 42].map(v =>
-    `<span class="durtick x" style="left:${(X(v) / 540 * 100).toFixed(2)}%">${v}</span>`).join("");
+  const ticksX = (U.mi ? [12, 15, 18, 21, 24, 27] : [18, 22, 26, 30, 34, 38, 42]).map(v =>
+    `<span class="durtick x" style="left:${(X(U.mi ? v * KM_PER_MI : v) / 540 * 100).toFixed(2)}%">${v}</span>`).join("");
   const fitLine = (b, cls) => {
     if(!b.fit) return "";
     const train = b.runs.filter(r => !r.race);
@@ -1147,7 +1145,7 @@ function durChartHtml(B, cmpKey){
     const rad = role === "now" ? 5.5 : role === "cmp" ? 4.5 : 3.5;
     const cy = Math.max(Y(r.pct), rad + 0.5);         // over-frame runs pin to the ceiling, not half off it
     return `<circle class="durdot ${role}${r.race ? " ring" : ""}" cx="${X(r.km).toFixed(1)}" cy="${cy.toFixed(1)}" r="${rad}">` +
-      `<title>${esc(b.label)} · ${r.km.toFixed(1)} km · ${r.pct.toFixed(1)} %</title></circle>`;
+      `<title>${esc(b.label)} · ${U.d(r.km).toFixed(1)} ${U.unit} · ${r.pct.toFixed(1)} %</title></circle>`;
   }).join("")).join("")).join("");
   const cmp = B.past.find(b => b.key === cmpKey);
   const svg = `<svg viewBox="0 0 540 300" aria-hidden="true">`
@@ -1157,7 +1155,7 @@ function durChartHtml(B, cmpKey){
     + `<line class="duraxis" x1="44" x2="44" y1="0" y2="260"/><line class="duraxis" x1="44" x2="530" y1="260" y2="260"/>`
     + (cmp ? fitLine(cmp, "durfit-cmp") : "") + fitLine(B.current, "durfit-now")
     + dots + `</svg>`;
-  return {clamped, html: `<div class="durplot">${svg}${ticksY}${ticksX}<span class="durtick km">km</span></div>`};
+  return {clamped, html: `<div class="durplot">${svg}${ticksY}${ticksX}<span class="durtick km">${U.unit}</span></div>`};
 }
 function durTableHtml(B){
   const builds = [...B.past, B.current];
@@ -1166,7 +1164,7 @@ function durTableHtml(B){
   const cell = (b, v, sub, tint) =>
     `<div class="durcell${b.is_current ? " cur" : ""}${tint ? " " + tint : ""}"><div class="v">${v}</div><div class="n">${sub}</div></div>`;
   const tintOf = v => v < 5 ? "ok" : v < 10 ? "warn" : "danger";
-  const rows = B.bands.map((label, i) => `<div class="bandlabel">${esc(label)}</div>` + builds.map(b => {
+  const rows = B.bands.map((label, i) => `<div class="bandlabel">${esc(U.t(label))}</div>` + builds.map(b => {
     const c = b.bands[i];
     return c ? cell(b, `${c.median.toFixed(1)} %`, `${c.n} run${c.n === 1 ? "" : "s"}`, tintOf(c.median))
              : cell(b, "—", "none yet", "empty");
@@ -1194,9 +1192,9 @@ function drawDurability(){
   const nTrain = cur.runs.filter(r => !r.race).length;
   const below = b => b.horizon_km != null && b.horizon_km < B.min_km;   // 5 % already passed on the shortest runs
   const headline = below(cur)
-    ? `This build passes 5 % before ${Math.round(B.min_km)} km`
+    ? `This build passes 5 % before ${Math.round(U.d(B.min_km))} ${U.unit}`
     : cur.horizon_km != null
-    ? `This build holds under 5 % to about ${cur.horizon_km} km`
+    ? `This build holds under 5 % to about ${U.d(cur.horizon_km, 0)} ${U.unit}`
     : `${nTrain} long run${nTrain === 1 ? "" : "s"} this build — the line needs 4`;
   let body = "", clamped = 0;
   if(durState.view === "table"){
@@ -1211,21 +1209,21 @@ function drawDurability(){
       + (cmp ? `<span><i class="sw" style="background:var(--durcmp)"></i> ${esc(cmp.label)} build</span>` : "")
       + `<span><i class="sw ring"></i> race</span><span>dashed: 5 % and 10 %</span></div>`;
     const tiles = [cur, ...past].map(b => {
-      const v = below(b) ? `before ${Math.round(B.min_km)} km` : b.horizon_km != null
-        ? (b.extrapolated && b.longest_km != null ? `beyond ${Math.round(b.longest_km)} km` : `${b.horizon_km} km`) : "—";
+      const v = below(b) ? `before ${Math.round(U.d(B.min_km))} ${U.unit}` : b.horizon_km != null
+        ? (b.extrapolated && b.longest_km != null ? `beyond ${Math.round(U.d(b.longest_km))} ${U.unit}` : `${U.d(b.horizon_km, 0)} ${U.unit}`) : "—";
       const nt = b.is_current ? `${nTrain} run${nTrain === 1 ? "" : "s"} so far` : b.pb ? "PB build" : "";
       return `<div class="durhz-t${b.is_current ? " now" : cmp && b.key === cmp.key ? " cmp" : ""}">`
         + `<div class="yr">${esc(b.label)}</div><div class="km">${v}</div><div class="nt">${nt}</div></div>`;
     }).join("");
     body = `<p class="durintro">Fade (aerobic decoupling) against the distance of each run of
-      ${Math.round(B.min_km)} km or more. Longer runs fade more, so compare at the same distance:
+      ${Math.round(U.d(B.min_km))} ${U.unit} or more. Longer runs fade more, so compare at the same distance:
       a line further right holds longer.</p>`
       + chips + chart.html + legend
       + `<div class="durhz" style="grid-template-columns:repeat(${past.length + 1},minmax(0,1fr))">${tiles}</div>`;
   }
   // the canvas footnote, numbers computed: the current line's base, the effort context against the
   // oldest past build (median HR decides "easier"/"harder"), and the count clamped off the chart.
-  let foot = `Runs of ${Math.round(B.min_km)} km or more in the 20 weeks before each race.`;
+  let foot = `Runs of ${Math.round(U.d(B.min_km))} ${U.unit} or more in the 20 weeks before each race.`;
   if(nTrain) foot += ` The ${esc(cur.label.replace(" · now", ""))} line rests on ${nTrain} run${nTrain === 1 ? "" : "s"}`;
   const hrs = b => b.runs.filter(r => !r.race && r.hr).map(r => r.hr);
   const old = past[0], ch = hrs(cur), oh = old ? hrs(old) : [];
@@ -1392,8 +1390,7 @@ document.addEventListener("click", e=>{
   e.stopPropagation();
   t.classList.toggle("open", c.classList.toggle("open"));
 });
-let AI={narration:true,parsing:true,judgment:false};   // 0.56.0 §S5 — the switches, from /healthz
-let OBJECTIVES=[], LASTDIFF=null, LLM_OK=false, LOG=null, RDY=null,
+let OBJECTIVES=[], LASTDIFF=null, LOG=null, RDY=null,
     ZONESD=null;   // §W1 — current training_zones payload (rides /api/readiness + /api/zones); null on public
 let TOKEN_OK=false, HAS_SHAPE=false;   // first-run signals (from /healthz + /api/shape)
 let LAST_PLAN=null;   // §CHAIN3 — the last /api/plan payload, so a race-selector click can re-render
@@ -1611,7 +1608,7 @@ async function rdUndo(oid){
 })();
 function objManager(p){
   // Priority chip: static on the public view; an inline A|B|C selector on the private console
-  // (clicking a letter POSTs /priority and re-periodizes — same path as the adjudication "Set B").
+  // (clicking a letter POSTs /priority and re-periodizes).
   const priBadge = o => SH_READONLY
     ? `<span class="pr ${esc(o.priority)}">${esc(o.priority)}</span>`
     : `<span class="prsel" role="group" aria-label="priority for ${esc(o.label)}">${['A','B','C'].map(x=>
@@ -1673,9 +1670,8 @@ function objManager(p){
     <div class="objs">${recent.map(o=>
       `<div class="obj removed"><span class="pr ${esc(o.priority)}">${esc(o.priority)}</span><span>${esc(o.label)}</span><span class="od">${esc(o.date)} · ${esc(o.type)} · removed</span><button class="putback" data-oid="${o.id}" title="Put this race back on the calendar — the plan re-anchors around it">put back</button></div>`
     ).join("")}</div>` : "";
-  // SH-86 (slice 2) — the races drawer keeps the calendar mechanics (rows, dates, gun times,
-  // priority, remove/put-back, past races, the add form); the AI goal-parse row and the A-race
-  // adjudication advice no longer render (SH-88 removes them with the backend).
+  // SH-86 (slice 2) — the races drawer keeps the calendar mechanics: rows, dates, gun times,
+  // priority, remove/put-back, past races and the add form.
   return `<div class="objs">${rows}</div>
     ${removedRow}
     <div class="addobj">
@@ -1696,62 +1692,7 @@ function diffBanner(diff){
   return `<div class="diff"><div class="dh">Re-planned — ${esc(diff.summary)}</div>
     <ul>${(diff.changes||[]).map(c=>`<li>${esc(c)}</li>`).join("")}</ul></div>`;
 }
-function renderAdjudicate(d){
-  const host=$("#objAdjudicate"); if(!host) return;
-  if(!d.ok){ host.innerHTML=`<div class="adjclamp err">⚠ ${esc(d.error||'could not adjudicate')}</div>`; return; }
-  const recs=(d.recommendations||[]).map(r=>{
-    const cur=OBJECTIVES.find(o=>o.id===r.id);
-    const changed=cur && cur.priority!==r.suggested_priority;
-    return `<li><b>${esc(r.label)}</b> → <span class="pr ${r.suggested_priority}">${r.suggested_priority}</span>${r.id===d.primary_id?' <span class="muted mono" style="font-size:11px">· peak</span>':''}
-      <div class="adjmeta">${esc(r.reason)}</div>
-      ${changed?`<button class="applyrec" data-id="${r.id}" data-pri="${r.suggested_priority}" style="font-size:11px;padding:3px 9px;margin-top:4px">Set ${r.suggested_priority}</button>`:''}</li>`;
-  }).join("");
-  host.innerHTML=`<div class="adjudbox">
-    <div class="exh">${esc(d.summary||'')}</div>
-    <ul class="expts">${recs}</ul>
-    <div class="exfoot">Claude advises; the engine periodizes from the priorities you keep.</div>
-  </div>`;
-  host.querySelectorAll(".applyrec").forEach(b=>b.addEventListener("click", async ()=>{
-    if(b.disabled) return;   // §OBJ2
-    const row=b.closest(".obj");   // the adjudication list isn't .obj rows — no-op when absent
-    b.disabled=true; if(row) row.setAttribute("aria-busy","true");
-    try{
-      const r=await fetch(`/api/objectives/${b.dataset.id}/priority`,{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({priority:b.dataset.pri})});
-      const p=await r.json();
-      if(!p.ok){ await notice({title:"Could not set priority", intro:p.error||"unknown", tone:"danger"}); return; }
-      LASTDIFF=p.diff; await refreshPlan(p);
-    } finally{ b.disabled=false; if(row) row.removeAttribute("aria-busy"); }
-  }));
-}
 function wireObjActions(){
-  const adj=$("#adjBtn");
-  if(adj) adj.addEventListener("click", async ()=>{
-    const t=adj.textContent; adj.disabled=true; adj.textContent="Weighing…";
-    const host=$("#objAdjudicate"); if(host) host.innerHTML=`<div class="adjclamp">thinking…</div>`;
-    try{ renderAdjudicate(await getJSON("/api/objectives/adjudicate",{method:"POST"})); }
-    catch(e){ if(host) host.innerHTML=`<div class="adjclamp err">⚠ ${esc(String(e))}</div>`; }
-    finally{ adj.disabled=false; adj.textContent=t; }
-  });
-  const parse=$("#ao_parse");
-  if(parse) parse.addEventListener("click", async ()=>{
-    const text=$("#ao_nl").value.trim(); if(!text){ $("#ao_nl").focus(); return; }
-    const interp=$("#ao_interp"); const t=parse.textContent;
-    parse.disabled=true; parse.textContent="Parsing…"; interp.textContent="";
-    try{
-      const r=await fetch("/api/objectives/parse",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
-      const d=await r.json();
-      if(!d.ok){ interp.textContent="⚠ "+(d.error||"couldn't parse"); interp.className="nlinterp err"; return; }
-      // fill the structured form — the user reviews, then click Add objective
-      $("#ao_label").value=d.label||""; $("#ao_type").value=d.type||"marathon";
-      $("#ao_date").value=d.date||""; $("#ao_pri").value=d.priority||"A";
-      $("#ao_target").value=d.target||"finish";
-      interp.className="nlinterp"+(d.confident?"":" guess");
-      interp.textContent=(d.confident?"":"⚠ guessed — check the date · ")+(d.interpretation||"Review and click Add.");
-    }catch(e){ interp.textContent="⚠ "+e; interp.className="nlinterp err"; }
-    finally{ parse.disabled=false; parse.textContent=t; }
-  });
   const add=$("#ao_add");
   if(add) add.addEventListener("click", async ()=>{
     if(add.disabled) return;   // §OBJ2 — a second click while a re-plan is in flight is a no-op
@@ -1870,7 +1811,7 @@ function wireObjActions(){
     } finally{ b.disabled=false; if(row) row.removeAttribute("aria-busy"); }
   }));
 }
-// ── Qualitative adjustment (§6c) — LLM proposes, engine clamps ───────────────
+// ── Active adjustments and medical holds ─────────────────────────────────────
 function adjEffect(a){
   const med = a.medical || a.medical_flag;
   if(med) return "Plan halted — full rest until you've seen your doctor";
@@ -1889,87 +1830,11 @@ function adjBanner(p){
       <button id="adj_clear" style="font-size:11px;padding:4px 9px;margin-top:8px">Clear adjustment</button>
     </div>` : "";
 }
-function adjustmentUI(p){
-  if(SH_READONLY) return "";   // public: no qualitative-adjustment controls or (medical) banner
-  const ask = `<div class="adjask">
-      <input id="adj_text" ${(LLM_OK&&AI.judgment)?'':'disabled'} placeholder="How'd it go / how are you? e.g. “felt great today”, “knee’s a bit sore”, “travelling Mon–Fri”">
-      <button id="adj_propose" ${(LLM_OK&&AI.judgment)?'':'disabled'}>💬 Tell the horse</button>
-      <div class="adjhint">A run that's done → I'll <b>log it</b> · something ahead (a niggle, travel, a cold) → I'll <b>propose easing</b> the plan. I only ever ease or hold — never push harder.</div>
-      <div id="adj_preview" class="adjpreview">${LLM_OK?(AI.judgment?'':'<div class="adjclamp">⚙ Free-text adjustments are switched off in Settings → AI features — your words stay on this box</div>'):'<div class="adjclamp">⚙ Add a Claude API key in Settings to enable — the engine still clamps every suggestion.</div>'}</div>
-    </div>`;
-  return adjBanner(p) + ask;
-}
-async function renderAdjPreview(d){
-  const host=$("#adj_preview"); if(!host) return;
-  if(!d.ok){ host.innerHTML=`<div class="adjclamp err">⚠ ${esc(d.error||'could not read that')}</div>`; return; }
-  // A reflection ('felt great') changes nothing about the plan — journal it against today and
-  // show the reply. Only a real ease/hold/medical signal becomes a confirmable adjustment.
-  if(d.kind==="log"){
-    await fetch("/api/log/note",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({note:d.note})});
-    const t=$("#adj_text"); if(t) t.value="";
-    await refreshPlan();   // rebuilds #plan (and a fresh, empty #adj_preview) — do this FIRST
-    const h2=$("#adj_preview");   // then write the reply into the NEW node, or it gets clobbered
-    if(h2) h2.innerHTML=`<div class="adjprop">
-      <div class="adjreply">${esc(d.reply||"Noted — keeping you on plan.")}</div>
-      <div class="adjmeta">📓 logged to today's run · plan unchanged</div></div>`;
-    return;
-  }
-  const a=d.directive;
-  host.dataset.note=d.note||""; host.dataset.directive=JSON.stringify(a);
-  host.innerHTML=`<div class="adjprop">
-    ${d.reply?`<div class="adjreply">${esc(d.reply)}</div>`:''}
-    <div>${(a.medical_flag)?'⚠ ':''}${adjEffect(a)} · ${esc(a.applies_from)}→${esc(a.applies_until)}</div>
-    ${a.summary?`<div class="adjmeta">${esc(a.summary)}</div>`:''}
-    ${d.clamp?`<div class="adjclamp">engine clamp: ${esc(d.clamp)}</div>`:''}
-    <div style="margin-top:6px">
-      <button id="adj_apply" class="primary" style="font-size:11px;padding:4px 10px">Apply</button>
-      <button id="adj_dismiss" style="font-size:11px;padding:4px 10px">Dismiss</button></div>
-  </div>`;
-  $("#adj_apply").addEventListener("click", async ()=>{
-    const r=await fetch("/api/adjustment/apply",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({note:host.dataset.note, directive:JSON.parse(host.dataset.directive)})});
-    const p=await r.json(); LASTDIFF=p.diff; await refreshPlan(p);
-  });
-  $("#adj_dismiss").addEventListener("click", ()=>{ host.innerHTML=""; });
-}
-function renderExplain(d){
-  const host=$("#planExplain"); if(!host) return;
-  if(!d.ok){ host.innerHTML=`<div class="adjclamp err">⚠ ${esc(d.error||'could not explain')}</div>`; return; }
-  host.innerHTML=`<div class="explainbox">
-    <div class="exh">${esc(d.headline||'')}</div>
-    <ul class="expts">${(d.points||[]).map(p=>`<li>${esc(p)}</li>`).join("")}</ul>
-    ${d.change_note?`<div class="exchange"><b>Latest change:</b> ${esc(d.change_note)}</div>`:""}
-    <div class="exfoot">Claude explains the engine's numbers — it doesn't set them.</div>
-  </div>`;
-}
 function wireAdjust(){
-  const exp=$("#explainBtn");
-  if(exp) exp.addEventListener("click", async ()=>{
-    const t=exp.textContent; exp.disabled=true; exp.textContent="Explaining…";
-    const host=$("#planExplain"); if(host) host.innerHTML=`<div class="adjclamp">thinking…</div>`;
-    try{
-      const r=await fetch("/api/plan/explain",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({diff:LASTDIFF})});
-      renderExplain(await r.json());
-    }catch(e){ if(host) host.innerHTML=`<div class="adjclamp err">⚠ ${esc(String(e))}</div>`; }
-    finally{ exp.disabled=false; exp.textContent=t; }
-  });
   const clr=$("#adj_clear");
   if(clr) clr.addEventListener("click", async ()=>{
     const r=await fetch("/api/adjustment/clear",{method:"POST"});
     const p=await r.json(); LASTDIFF=p.diff; await refreshPlan(p);
-  });
-  const prop=$("#adj_propose");
-  if(prop) prop.addEventListener("click", async ()=>{
-    const text=$("#adj_text").value.trim(); if(!text){ $("#adj_text").focus(); return; }
-    const t=prop.textContent; prop.disabled=true; prop.textContent="Thinking…";
-    try{
-      const r=await fetch("/api/adjustment/propose",{method:"POST",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
-      renderAdjPreview(await r.json());
-    }catch(e){ const h=$("#adj_preview"); if(h) h.innerHTML=`<div class="adjclamp err">⚠ ${esc(String(e))}</div>`; }
-    finally{ prop.disabled=false; prop.textContent=t; }
   });
 }
 // §T2 — the four-component fitness model: display names + the science tooltip per component.
@@ -2189,7 +2054,7 @@ const PLAN_SOURCES={
   tissue:{title:"Weeks near the ceiling", basis:"L",
     what:"How many weeks in a row have run close to the load ceiling (a load ratio of 1.20 or more).",
     rule:"After 4 such weeks in a row, a down week is forced. The peak is exempt: the taper that follows is its recovery.",
-    refs:[{cite:"Periodisation convention: three loading weeks, then one recovery week (3:1).", finding:"A named source is still to be added."}],
+    refs:[{cite:"App convention, after the coaching practice of three loading weeks and one lighter week (3:1).", finding:"We found no study that tests this pattern, or the limit of 4 weeks, against injury or performance in runners."}],
     use:"A safety net behind the planned down weeks: at 4, the plan's own down weeks normally come first. Set to 4 on 6 Sep 2026.",
     caveat:"A convention, not a measured threshold."},
   finish:{title:"Finish-time range", basis:"A",
@@ -2229,7 +2094,7 @@ function longMaxTip(w){
     +" The rest of the week's volume is on the easy runs; weekly load unchanged.";
 }
 // one-line credit per limit, for the tile (SH-86)
-const SOURCE_SHORT={chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"3:1 periodisation convention"};
+const SOURCE_SHORT={chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"app convention (3:1 coaching practice)"};
 // the source panel for one limit (SH-86): every text escaped; an unknown key is no panel.
 // SH-86c — in three parts (top / left / right) so a panel can lay the sections in two columns
 // (.srccols): the week line, the what and the rule on the left; the named sources, the use, the
@@ -2435,15 +2300,6 @@ function weekHtml(w,p,today){
       <div>${acBadge(w.proj_acwr)}</div>
     ${limitsHtml(w.limits, w)}</div>`;
 }
-// Map a phase's display name → the stable key shared by its bar segment and its weeks panel.
-function phaseKey(name){
-  if(/^re-?base/i.test(name)) return "rebase";
-  if(/^base/i.test(name))     return "base";
-  if(/^build/i.test(name))    return "build";
-  if(/^peak/i.test(name))     return "peak";
-  if(/^taper/i.test(name))    return "taper";
-  return "";
-}
 // True when `today` falls inside the week starting at w.start (Mon–Sun).
 function weekHoldsToday(w,today){
   if(!w||!w.start) return false;
@@ -2454,44 +2310,6 @@ function weekHoldsToday(w,today){
 // once the deload moved (a build block whose down week is its third), W4 greyed as a building
 // week. The intent text is the fallback for plans saved before weeks carried a role.
 function isDownWeek(w){ return w.role==='down' || /^down/i.test(w.intent||''); }
-// Which week is open by default in a phase's strip: the one holding `today`, else the first.
-function defaultWeek(weeks,today){ return ((weeks.find(w=>weekHoldsToday(w,today))||weeks[0]||{}).wk); }
-// A second-level selector that echoes the phase bar: one segment per week, the selected one active.
-// Shared by every phase (re-base + future) — only the *detail* below it differs per phase, so the
-// LOG-enriched vs plain week renderers stay untouched (we wrap their output, never merge them).
-function weekStrip(weeks,pk,sel){
-  return `<div class="weekstrip" data-pk="${pk}">`+weeks.map(w=>{
-    const down=isDownWeek(w);
-    return `<div class="weekseg${w.wk===sel?' active':''}${down?' wsdown':''}" data-pk="${pk}" data-wk="${w.wk}"
-       role="button" tabindex="0" aria-pressed="${w.wk===sel}"
-       aria-label="W${w.wk}: ${U.d(w.km)} ${U.unit}, ${w.runs} runs${w.frozen?', done':''}"
-       title="Week ${w.wk} · ${U.d(w.km)} ${U.unit} · ${w.runs} runs${w.frozen?' · done':''}">W${w.wk}${w.frozen?'<span class="wlock">🔒</span>':''}</div>`;
-  }).join("")+`</div>`;
-}
-// Wrap a week's already-rendered detail so the strip can show/hide it (scoped by phase key + week).
-function weekDetail(inner,pk,wk,sel){ return `<div class="weekdetail${wk===sel?' active':''}" data-pk="${pk}" data-wk="${wk}">${inner}</div>`; }
-// A collapsible-free phase section: header (weeks, calendar, projected end CTL/ATL, Σ km, frozen
-// count) + a week strip; only the selected week's detail shows. Renders nothing if the phase
-// wasn't generated (short runways drop late phases).
-function phaseSection(title,block,p,today,pk){
-  if(!block||!block.weeks||!block.weeks.length) return "";
-  pk = pk || phaseKey(title);   // §6q — explicit key (chain segments share base/peak/taper names)
-  const km=block.weeks.reduce((s,w)=>s+(w.km||0),0);
-  const froz=block.weeks.filter(w=>w.frozen).length;
-  const fz=froz?` · <span class="wfz">${froz} done</span>`:"";
-  const sel=defaultWeek(block.weeks,today);
-  // §T2 — what this phase builds, summed from the session component tags (can't drift from the plan)
-  const builds=(block.builds&&block.builds.length)
-    ?` · <span class="muted" style="font-size:11px">builds ${block.builds.map(c=>COMPL[c]||c).join(" + ")}</span>`+
-      qhint("Marathon fitness decomposes into four components: VO₂max × running economy × SSmax/LT2 (the classic three-factor model) plus physiological resilience — how little the first three decay over "+U.d(42.2,U.mi?1:0)+" "+U.unit+". Each quality session is tagged with the component it chiefly builds (hover a session's chip); this line sums what the phase is FOR. The assertive plan periodizes them: VO₂max developed early then merely maintained (red-cell persistence makes it cheap to hold), marathon-pace work growing through the build, and the peak pivoting to resilience — the long run's MP segment extends at constant speed. Framing follows John Davis; the fractions are our operationalization.")
-    :"";
-  return `<h3 class="phasehdr">
-      <span>${title} <span class="muted mono" style="font-size:11px">(${block.weeks.length}w · start ${block.start} · ends CTL ${block.end_ctl}/ATL ${block.end_atl})${fz}</span>${qhint("CTL = chronic load (your fitness), a slow ~42-day average of training; ATL = acute load (recent fatigue), a fast ~7-day average. Shown here is each value projected to this phase's end.")}${builds}</span>
-      <span class="muted mono" style="font-size:12px;font-weight:600;white-space:nowrap" title="Total planned distance across the phase">Σ ${U.d(km,0)} ${U.unit}</span>
-    </h3>
-    ${weekStrip(block.weeks,pk,sel)}
-    <div class="weekdetails">${block.weeks.map(w=>weekDetail(weekHtml(w,p,today),pk,w.wk,sel)).join("")}</div>`;
-}
 // ── §GUN — the live countdown in the objective bar ─────────────────────────
 // Ticks every second toward the race the console is SHOWING (the §CHAIN4 view race), at its gun
 // time when the objective carries one and at midnight when it doesn't. A self-rescheduling
@@ -2781,6 +2599,16 @@ function renderThisWeek(it, today){
     });
   });
 }
+// SH-84 — which of the three seed readings moved. Pure: lists only the fields that differ, in the
+// order CTL, ATL, effective VO2max; falls back to CTL and ATL when none differs.
+function seedMoved(sn){
+  const w=(sn&&sn.was)||{}, n=sn||{};
+  const f=[["CTL","ctl"],["ATL","atl"],["effective VO2max","effective_vo2max"]];
+  const s=v=>(v==null?"":String(v));
+  let d=f.filter(([,k])=>s(w[k])!==s(n[k]));
+  if(!d.length) d=f.slice(0,2);
+  return {was:d.map(([l,k])=>l+" "+s(w[k])).join(" · "), now:d.map(([l,k])=>l+" "+s(n[k])).join(" · ")};
+}
 function renderPlan(p){
   const host=$("#plan");
   // the public box removes the Generate button — its empty state must not point at it (UX-11)
@@ -2928,6 +2756,7 @@ function renderPlan(p){
   // rather than guessing. Deliberately makes no claim about the sessions — only that the seed moved.
   const SN = p.seed_now;
   const seedStale = !!(SN && SN.moved);
+  const mv = SN ? seedMoved(SN) : null;
   const ftStale = !!FT && !FTB && !FTT;
   const ftFrozen = fcHms.length>1 && new Set(fcHms).size===1;
   // §FT9 — the speed anchor is older than the window in which it could describe TODAY (a layoff).
@@ -2956,8 +2785,7 @@ function renderPlan(p){
   // SH-86 (slice 2) — the plan page: three tiles (this week · what holds it · races), the road of
   // week bars, one week pane, and a strip of sources. The phase bar, the per-phase panels, the
   // chain strip and the standalone finish/regime/paces lines are gone from the output; their
-  // content moved into the tiles and the pane. The AI explain/adjudicate/parse handlers stay wired
-  // (and guarded) below, but their controls no longer render — SH-88 removes them with the backend.
+  // content moved into the tiles and the pane.
   // SH-86c — a race's source panel opens as #tilePanel, a full-width sibling BELOW the tiles.
   const phaseNameOf=k=>k==="rebase"?"Re-base":(((p.phases||[]).find(x=>x.key===k)||{}).phase||k);
   // every week in road order, pk-tagged, with the phase's display name alongside
@@ -3224,10 +3052,9 @@ function renderPlan(p){
       ${SH_READONLY?"":`Hit <b>Generate plan</b> to re-read them on v${esc(p.engine_running)}.`}</div>`:''}
     ${seedStale?`<div class="stalebanner">⟳ <b>This plan was built from an older reading of your shape.</b>
       Generated ${p.generated_at?esc(new Date(p.generated_at).toLocaleString()):'earlier'}, seeded from
-      your ${esc(SN.was_from||'earlier')} state (CTL ${esc(SN.was.ctl)} · ATL ${esc(SN.was.atl)}). Your
+      your ${esc(SN.was_from||'earlier')} state (${esc(mv.was)}). Your
       ${SN.source==='reconstruction'?`end-of-yesterday state, summed from your own runs (it agrees with Runalyze's ${esc(SN.from)} reading to the rounding),`:`settled ${esc(SN.from)} state${SN.bridged_days?`, rolled forward ${SN.bridged_days}
-      day${SN.bridged_days>1?'s':''} by measurement,`:''}${SN.stale_unresolved?` (every snapshot in the window was taken before a later upload, so each was checked against your own runs instead),`:SN.stale_skipped?` (${SN.stale_skipped} snapshot${SN.stale_skipped>1?'s':''} taken before a later upload skipped),`:''}${SN.tainted_skipped?` (${SN.tainted_skipped} snapshot${SN.tainted_skipped>1?'s':''} that did not match your own runs skipped),`:''}`} now reads CTL ${esc(SN.ctl)} · ATL
-      ${esc(SN.atl)}. ${SH_READONLY?"":`Hit <b>Generate plan</b> to re-read today off it.`}</div>`:''}
+      day${SN.bridged_days>1?'s':''} by measurement,`:''}${SN.stale_unresolved?` (every snapshot in the window was taken before a later upload, so each was checked against your own runs instead),`:SN.stale_skipped?` (${SN.stale_skipped} snapshot${SN.stale_skipped>1?'s':''} taken before a later upload skipped),`:''}${SN.tainted_skipped?` (${SN.tainted_skipped} snapshot${SN.tainted_skipped>1?'s':''} that did not match your own runs skipped),`:''}`} now reads ${esc(mv.now)}. ${SH_READONLY?"":`Hit <b>Generate plan</b> to re-read today off it.`}</div>`:''}
     ${diffBanner(LASTDIFF)}
     ${adjBanner(p)}
     <div class="racesdrawer" id="racesDrawer"${RACES_OPEN?"":" hidden"}>${objManager(p)}</div>
@@ -4116,16 +3943,14 @@ if(_hform) _hform.addEventListener("submit", async e=>{
 // from SH_* env. Values are stored in the DB (meta) and override env; secrets are never shown/settable.
 // 0.68.0 — the Settings window is tabbed. Fields are dealt to tabs by key; each tab has ONE Save that
 // posts only the changed fields inside it and any key pasted into it, so a Save on Athlete never
-// touches Connections. The AI switches sit next to the Claude key they gate; a key the app adds later
-// lands on Athlete until this table names its tab.
+// touches Connections. A setting the app adds later lands on Athlete until this table names its tab.
 const SETTINGS_TABS = {
-  athlete: ["athlete_context","athlete_age","manual_lthr","units","long_run_day","rest_day_rank","taper_weeks"],
-  connections: ["ai_narration","ai_parsing","ai_judgment"],
+  athlete: ["athlete_age","manual_lthr","units","long_run_day","rest_day_rank","taper_weeks"],
   console: ["house_url","house_name","private_url"]
 };
 function settingField(s){
   const id="set_"+s.key;
-  if(s.kind==="flag"){   // 0.56.0 §S5 — an on/off switch; the value is "1"/"0"
+  if(s.kind==="flag"){   // an on/off switch; the value is "1"/"0"
     const on = String(s.value||"").trim()==="1";
     return `<div class="setrow flagrow">
       <label for="${id}" class="flaglbl"><input id="${id}" type="checkbox" data-key="${s.key}" data-flag="1" data-orig="${on?"1":"0"}" ${on?"checked":""}> ${esc(s.label)}<span class="src">${esc(s.source)}</span></label>
@@ -4175,15 +4000,6 @@ async function loadSettings(){
     <div class="err" id="averr"></div>
   </div>`;
   $("#setform").addEventListener("submit", saveSettings);
-  const ai=$("#aiBox");
-  if(ai){
-    ai.innerHTML=`<form class="setform" id="setform-connections" data-scope="connections">
-      <div class="sectitle" style="margin-top:4px">AI features</div>
-      ${rows(SETTINGS_TABS.connections)}
-      ${SAVEBAR("connections")}
-    </form>`;
-    $("#setform-connections").addEventListener("submit", saveSettings);
-  }
   const con=$("#consoleBox");
   if(con){
     con.innerHTML=`<form class="setform" id="setform-console" data-scope="console">
@@ -4301,9 +4117,8 @@ async function saveSettings(e){
   const keep=ok?ok.textContent:"";
   await loadSettings();          // refresh provenance badges (env → saved)
   const ok2=$("#setok-"+scope); if(ok2) ok2.textContent=keep;
-  fetch("/healthz").then(r=>r.json()).then(h=>{ if(h.ai) AI=h.ai; }).catch(()=>{});   // the AI switches gate the buttons on the next render
 }
-// Keys block — the two secrets (Runalyze token / Claude key). WRITE-ONLY: the value is never sent back,
+// Keys block — WRITE-ONLY: the value is never sent back,
 // so the field is always empty and shows status only. Private console only (#secretsBox is removed on
 // the public view). Saving applies live — no .env edit, no restart.
 // §SG — `justSaved` is the key whose field should come back EMPTY; every other field keeps whatever
@@ -4399,8 +4214,7 @@ async function loadSecrets(probe, justSaved){
   if(musicHost) musicHost.innerHTML=d.secrets.filter(isMusic).map(row).join("");
   host.innerHTML=`<div class="secblock"><div class="sectitle">Connections &amp; keys</div>
     ${main.map(row).join("")}<div id="suuntoBox"></div><div id="corosBox"></div>
-    <div class="help aidisc" style="margin-top:6px"><b>What a Claude key sends to Anthropic</b> — plan narration: the computed plan summary and your athlete context; goal parsing: the goal text you type, and your objectives list for race advice; check-in judgment: your check-in note, energy and sleep answers, HRV state, today's session, and anything typed into “Tell the horse”. Each is a switch under <i>AI features</i> below; judgment is off until you turn it on.</div>
-    <div class="help" style="margin-top:2px">Keys are write-only — the value never comes back to this
+    <div class="help" style="margin-top:6px">Keys are write-only — the value never comes back to this
       page; paste a value and press the tab's Save. <code>fp</code> is the first 8 hex of its sha256, so you can confirm which value is stored:
       <code>printf %s "$KEY" | sha256sum | cut -c1-8</code>.</div></div>`;
   // put back what was being typed (minus the field just saved) BEFORE anything can steal focus
@@ -4520,9 +4334,9 @@ async function loadCoros(){
     else err.textContent="⚠ "+(r.error||"push failed");
   });
 }
-// Live key check — fires when the Settings window opens (or after a save), not on every page load (the
-// Anthropic probe is a network round-trip). A configured key resolves to ✓ in use · valid, ✗ key rejected,
-// or — if the provider couldn't be reached — falls back to the plain configured badge.
+// Live key check — fires when the Settings window opens (or after a save), not on every page load.
+// A configured key resolves to ✓ in use · valid, ✗ key rejected, or — if the provider couldn't be
+// reached — falls back to the plain configured badge.
 async function validateSecrets(secrets){
   const configured=(secrets||[]).filter(s=>s.configured);
   if(!configured.length) return;
@@ -4549,12 +4363,11 @@ async function saveSecret(key, clear, quiet){
   if(!d.ok){ if(errEl) errEl.textContent="⚠ "+(d.error||"could not save"); return false; }
   if(inp) inp.value="";
   if(!quiet) loadSecrets(true, key);   // refresh badges + re-validate; siblings keep their unsaved drafts
-  // a freshly-set token/key changes what the app can do — refresh the affected surfaces live
-  fetch("/healthz").then(r=>r.json()).then(h=>{ LLM_OK=!!h.llm; if(h.ai) AI=h.ai; TOKEN_OK=!!h.token_configured; SYNC_LAST=h.last_sync||null; paintFreshness(); refreshFirstRun(); }).catch(()=>{});
+  // a freshly-set token changes what the app can do — refresh the affected surfaces live
+  fetch("/healthz").then(r=>r.json()).then(h=>{ TOKEN_OK=!!h.token_configured; SYNC_LAST=h.last_sync||null; paintFreshness(); refreshFirstRun(); }).catch(()=>{});
   return true;
 }
 
-// learn whether the LLM layer is configured (§6c) before the plan/objectives render.
 // §RB — the /runs explorer boots only what it shows: the calendar + the activity tile; the
 // dashboard's status loaders (plan, drift, shape, health…) stay dashboard-only.
 if(SH_PAGE==="runs"||SH_PAGE==="music"||SH_PAGE==="race"){   // §BEAT — the /music page boots its own loaders (music.js)
@@ -4565,7 +4378,7 @@ if(SH_PAGE==="runs"||SH_PAGE==="music"||SH_PAGE==="race"){   // §BEAT — the /
   fetch("/healthz").then(r=>r.json()).then(d=>{ SYNC_LAST=d.last_sync||null; noteSync(d.last_sync);
     footSync(d.last_sync); }).catch(()=>{});
 }else{
-fetch("/healthz").then(r=>r.json()).then(d=>{ LLM_OK=!!d.llm; if(d.ai) AI=d.ai; TOKEN_OK=!!d.token_configured; SYNC_LAST=d.last_sync||null; noteSync(d.last_sync); paintFreshness(); _frSeen.tok=true; refreshFirstRun(); loadPlan(); }).catch(()=>{ _frSeen.tok=true; refreshFirstRun(); loadPlan(); });
+fetch("/healthz").then(r=>r.json()).then(d=>{ TOKEN_OK=!!d.token_configured; SYNC_LAST=d.last_sync||null; noteSync(d.last_sync); paintFreshness(); _frSeen.tok=true; refreshFirstRun(); loadPlan(); }).catch(()=>{ _frSeen.tok=true; refreshFirstRun(); loadPlan(); });
 if(SH_PAGE!=="today"){ loadShape(); loadRecent(); loadProjector(); loadWeekly(); loadEffort(); loadZones(); loadTrack(); }
 }
 // §HR — the 'Current zones' card: training-intent rows, pace (VDOT, prescription anchor) + HR

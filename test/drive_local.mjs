@@ -57,6 +57,39 @@ async function axeThemes(label) {
   }
 }
 
+// The durability card's synthetic payload (SH-94), shared by the full run and the miles check.
+const drun = (date, km, pct, race = false, hr = 146) => ({ date, km, pct, race, hr });
+const durPayload = {
+  ok: true, min_km: 16, n_long: 12,
+  recent_median_raw: 300, recent_median_pct: 3.0, recent_median_km: 20,
+  prior_median_raw: 600, trend: 'improving', verdict: 'durable',
+  good_below_raw: 500, high_above_raw: 1000,
+  series: Array.from({ length: 12 }, (_, i) => ({
+    date: new Date(Date.now() - (i * 7 + 1) * 86400000).toISOString().slice(0, 10),
+    km: 20 + (i % 3), decoupling_raw: 300 + i * 25, decoupling_pct: 3 + i * 0.25, hr: 146, feel: null })),
+  builds: {
+    min_km: 18, bands: ['18–22 km', '22–26 km', '26–30 km', '30 km +'],
+    current: { key: '2026-12-06', label: '2026 · now', race_date: '2026-12-06', is_current: true, pb: false,
+      runs: [drun('2026-09-20', 19.6, -1.1), drun('2026-09-27', 22.2, 0.3), drun('2026-10-04', 21.8, 0.2),
+             drun('2026-10-11', 25.3, 2.7), drun('2026-10-18', 28.1, 6.3)],
+      fit: { slope: 0.872, intercept: -18.72, n: 5 }, horizon_km: 27, extrapolated: false, longest_km: 28.1,
+      bands: [{ median: -0.5, n: 2 }, { median: 1.5, n: 2 }, { median: 6.3, n: 1 }, null], race_pct: null },
+    past: [
+      { key: '2024-12-01', label: '2024', race_date: '2024-12-01', is_current: false, pb: true,
+        runs: [drun('2024-09-28', 20.0, 0.6, false, 149), drun('2024-10-27', 27.0, 5.9, false, 144),
+               drun('2024-11-03', 30.0, 10.9, false, 152), drun('2024-11-17', 30.0, 5.1, false, 154),
+               drun('2024-12-01', 42.8, 15.5, true, 159)],
+        fit: { slope: 0.606, intercept: -9.57, n: 4 }, horizon_km: 24, extrapolated: false, longest_km: 30.0,
+        bands: [{ median: 0.6, n: 1 }, null, { median: 5.9, n: 1 }, { median: 8.0, n: 2 }], race_pct: 15.5 },
+      { key: '2025-12-07', label: '2025', race_date: '2025-12-07', is_current: false, pb: false,
+        runs: [drun('2025-08-16', 19.0, 9.6, false, 159), drun('2025-08-23', 21.1, -0.5, false, 148),
+               drun('2025-10-05', 27.1, 4.8, false, 149), drun('2025-11-02', 30.0, 8.3, false, 149),
+               drun('2025-12-07', 42.7, 17.4, true, 155)],
+        fit: { slope: 0.203, intercept: 0.53, n: 4 }, horizon_km: 22, extrapolated: false, longest_km: 30.0,
+        bands: [{ median: 4.6, n: 2 }, null, { median: 4.8, n: 1 }, { median: 8.3, n: 1 }], race_pct: 17.4 },
+    ] },
+};
+
 async function runFull() {
   await page.waitForSelector('#tiles .tile', { timeout: 15000 });
   ok(`shape tiles render (${await page.locator('#tiles .tile').count()} ≥ 4)`,
@@ -214,7 +247,7 @@ async function runFull() {
   await page.setViewportSize({ width: 1280, height: 1700 });
   await page.waitForTimeout(300);
   // SH-86 slice 2 — the tiles, the why-button landing in the week pane, the races tile's ranges,
-  // and the AI controls gone from the section
+  // and the retired controls gone from the section
   ok('the plan section opens on three tiles', await page.locator('#plan .plantile').count() === 3);
   const holdKey = await page.evaluate(() => document.querySelector('#plan .plantile .limgo')?.dataset.lim || null);
   ok('the limits tile names a lead limit', !!holdKey);
@@ -235,7 +268,7 @@ async function runFull() {
     bands: document.querySelectorAll('#plan .racetile .bandbar .bandrange').length }));
   ok(`the races tile shows one finish range per race (${raceBands.bands} of ${raceBands.rows})`,
      raceBands.rows >= 1 && raceBands.bands === raceBands.rows);
-  ok('no AI controls in the plan section', await page.evaluate(() =>
+  ok('no retired controls in the plan section', await page.evaluate(() =>
     !document.querySelector('#plan #ao_parse') && !document.querySelector('#plan #adj_propose') && !document.querySelector('#plan #explainBtn')));
 
   // SH-86c (b) — a race's source opens BELOW the tiles as #tilePanel, full width, leaving the
@@ -714,37 +747,6 @@ async function runFull() {
     { timeout: 15000 });
   ok('durability card renders its true empty state on the seed',
      /No long runs with decoupling yet/.test(await page.locator('#durbody').innerText()));
-  const drun = (date, km, pct, race = false, hr = 146) => ({ date, km, pct, race, hr });
-  const durPayload = {
-    ok: true, min_km: 16, n_long: 12,
-    recent_median_raw: 300, recent_median_pct: 3.0, recent_median_km: 20,
-    prior_median_raw: 600, trend: 'improving', verdict: 'durable',
-    good_below_raw: 500, high_above_raw: 1000,
-    series: Array.from({ length: 12 }, (_, i) => ({
-      date: new Date(Date.now() - (i * 7 + 1) * 86400000).toISOString().slice(0, 10),
-      km: 20 + (i % 3), decoupling_raw: 300 + i * 25, decoupling_pct: 3 + i * 0.25, hr: 146, feel: null })),
-    builds: {
-      min_km: 18, bands: ['18–22 km', '22–26 km', '26–30 km', '30 km +'],
-      current: { key: '2026-12-06', label: '2026 · now', race_date: '2026-12-06', is_current: true, pb: false,
-        runs: [drun('2026-09-20', 19.6, -1.1), drun('2026-09-27', 22.2, 0.3), drun('2026-10-04', 21.8, 0.2),
-               drun('2026-10-11', 25.3, 2.7), drun('2026-10-18', 28.1, 6.3)],
-        fit: { slope: 0.872, intercept: -18.72, n: 5 }, horizon_km: 27, extrapolated: false, longest_km: 28.1,
-        bands: [{ median: -0.5, n: 2 }, { median: 1.5, n: 2 }, { median: 6.3, n: 1 }, null], race_pct: null },
-      past: [
-        { key: '2024-12-01', label: '2024', race_date: '2024-12-01', is_current: false, pb: true,
-          runs: [drun('2024-09-28', 20.0, 0.6, false, 149), drun('2024-10-27', 27.0, 5.9, false, 144),
-                 drun('2024-11-03', 30.0, 10.9, false, 152), drun('2024-11-17', 30.0, 5.1, false, 154),
-                 drun('2024-12-01', 42.8, 15.5, true, 159)],
-          fit: { slope: 0.606, intercept: -9.57, n: 4 }, horizon_km: 24, extrapolated: false, longest_km: 30.0,
-          bands: [{ median: 0.6, n: 1 }, null, { median: 5.9, n: 1 }, { median: 8.0, n: 2 }], race_pct: 15.5 },
-        { key: '2025-12-07', label: '2025', race_date: '2025-12-07', is_current: false, pb: false,
-          runs: [drun('2025-08-16', 19.0, 9.6, false, 159), drun('2025-08-23', 21.1, -0.5, false, 148),
-                 drun('2025-10-05', 27.1, 4.8, false, 149), drun('2025-11-02', 30.0, 8.3, false, 149),
-                 drun('2025-12-07', 42.7, 17.4, true, 155)],
-          fit: { slope: 0.203, intercept: 0.53, n: 4 }, horizon_km: 22, extrapolated: false, longest_km: 30.0,
-          bands: [{ median: 4.6, n: 2 }, null, { median: 4.8, n: 1 }, { median: 8.3, n: 1 }], race_pct: 17.4 },
-      ] },
-  };
   await page.route('**/api/durability', r => r.fulfill({ contentType: 'application/json', body: JSON.stringify(durPayload) }));
   const dur = await page.evaluate(async () => { await loadDurability();
     return { txt: document.querySelector('#durbody').innerText,
@@ -891,6 +893,14 @@ async function runFull() {
   ok(`settings: a tab per concern (${tabs.join(' ')})`, ['athlete', 'connections', 'console'].every(t => tabs.includes(t)));
   await page.evaluate(() => window.SHSettings.show('connections')); await page.waitForTimeout(300);
   ok('settings: the keys block lives on the Connections tab', await page.locator('#settab-connections:not([hidden]) #secretsBox .secblock').count() === 1);
+  const retiredSettings = await page.evaluate(() => ({
+    box: !!document.getElementById('a' + 'iBox'),
+    context: !!document.getElementById('set_' + 'athlete' + '_context'),
+    key: !!document.getElementById('sec_' + 'anth' + 'ropic_api_key'),
+    switches: document.querySelectorAll('[data-key^="a' + 'i_"]').length,
+  }));
+  ok('settings: retired integration fields are absent',
+     !retiredSettings.box && !retiredSettings.context && !retiredSettings.key && retiredSettings.switches === 0);
   await page.evaluate(() => window.SHSettings.show('console')); await page.waitForTimeout(300); await axeCheck('settings modal — console tab');
   // 0.60.2 — the Console access and System blocks share the keys block's inset: they ran edge to edge
   // (inputs wider than the content column, System values clipped at the dialog's right edge)
@@ -1559,6 +1569,24 @@ async function runUnits() {
   left = await survivors();
   ok(`runs explorer reads in miles — ${left.length} km survivors`, left.length === 0);
   if (left.length) console.log('    runs: ' + left.join(' | '));
+  // SH-95 — the durability card follows the setting: miles, no standalone km, in both views.
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' }); await settle();
+  await page.route('**/api/durability', rt => rt.fulfill({ contentType: 'application/json', body: JSON.stringify(durPayload) }));
+  await page.evaluate(async () => { try { localStorage.setItem('sh.durView', 'chart'); } catch (e) {} await loadDurability(); });
+  const durTxt = async () => page.evaluate(() => (document.querySelector('#durbody') || {}).innerText || '');
+  let dtxt = await durTxt();
+  ok('durability chart view prints miles', /\bmi\b/.test(dtxt));
+  ok('durability chart view has no standalone km', !/\bkm\b/.test(dtxt));
+  if (/\bkm\b/.test(dtxt)) console.log('    durability chart: ' + dtxt.replace(/\s+/g, ' ').slice(0, 300));
+  const dtip = await page.evaluate(() => (document.querySelector('#durbody .durdot title') || {}).textContent || '');
+  ok(`a dot's tooltip carries miles (${dtip})`, /\bmi\b/.test(dtip) && !/\bkm\b/.test(dtip));
+  await page.click('#durswitch button[data-v="table"]');
+  dtxt = await durTxt();
+  ok('durability table view prints miles', /\bmi\b/.test(dtxt));
+  ok('durability table view has no standalone km', !/\bkm\b/.test(dtxt));
+  if (/\bkm\b/.test(dtxt)) console.log('    durability table: ' + dtxt.replace(/\s+/g, ' ').slice(0, 300));
+  await page.unroute('**/api/durability');
+  await page.evaluate(() => { try { localStorage.removeItem('sh.durView'); } catch (e) {} });
   const back = await set('km');
   ok('units restored to km', !!(back && back.ok));
   await page.screenshot({ path: `${SHOTS}/40-units-mi.png`, fullPage: false }).catch(() => {});

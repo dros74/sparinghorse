@@ -50,13 +50,11 @@ services:
     container_name: sparinghorse
     restart: unless-stopped
     environment:
-      # Secrets (Runalyze token + Claude key) are OPTIONAL here — you can set them in the private
-      # Settings window instead (stored in ./secrets below, applied live, no restart). These env vars
-      # are a fallback/bootstrap; a value set in the window overrides them.
+      # The Runalyze token is OPTIONAL here — you can set it in the private Settings window instead
+      # (stored in ./secrets below, applied live, no restart). This env var is a fallback/bootstrap;
+      # a value set in the window overrides it.
       # Runalyze Personal API token (Premium): https://runalyze.com/settings/personal-api
       - RUNALYZE_TOKEN=${RUNALYZE_TOKEN:-}
-      # The LLM adjustment layer (the plan engine's language/judgment).
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       # §BEAT — cadence playlists (optional module); same fallback pattern, private box only.
       - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID:-}
       - SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET:-}
@@ -78,7 +76,7 @@ services:
       # tzset() reads /usr/share/zoneinfo, which python:slim does not ship (see requirements.txt), and
       # an unloadable zone does not fail — it runs on UTC silently. The app resolves the zone itself,
       # borrowing the tzdata wheel's database, and REFUSES rather than pretend (det/one-clock).
-      # Private-only: timezone + nightly-sync hour, LLM athlete context, fresh-DB seed objective.
+      # Private-only: timezone + nightly-sync hour and fresh-DB seed objective.
       # SH_SYNC_AT (HH:MM in SH_TZ, default 22:00) must land AFTER the day's last run has been
       # ingested upstream — the nightly job syncs and then re-plans, so a job that fires while a run
       # is still landing re-plans a week whose actuals it cannot see. §PRO20 removed the SEED's
@@ -89,7 +87,6 @@ services:
       # ⚠ An env change needs a container RECREATE (`docker compose up -d`), not just a rebuild.
       - SH_TZ=${SH_TZ:-}
       - SH_SYNC_AT=${SH_SYNC_AT:-}
-      - SH_ATHLETE_CONTEXT=${SH_ATHLETE_CONTEXT:-}
       - SH_SEED_OBJECTIVE=${SH_SEED_OBJECTIVE:-}
       # "More info" link on pushed Suunto guides (default: the project repo).
       - SH_GUIDE_URL=${SH_GUIDE_URL:-}
@@ -120,8 +117,8 @@ services:
       # user (uid 10001 by default, SH_UID/SH_GID to change) — entrypoint.sh chowns the mount on
       # every start, so a root-created folder keeps working.
       - ./data:/data
-      # Private-only key store (Runalyze token / Claude key set in the Settings window). Deliberately
-      # NOT under ./data and NOT mounted on the public container — keeps secrets off the open box.
+      # Private-only key store for credentials set in the Settings window. Deliberately NOT under
+      # ./data and NOT mounted on the public container — keeps secrets off the open box.
       - ./secrets:/secrets
       # Nightly snapshots (0.56.1) — a separate folder so a loss of ./data does not take its own
       # backups with it. Copy it off the host on a schedule.
@@ -138,8 +135,8 @@ services:
 
   # ── Public — always-open, read-only showcase (no Access) ─────────────────────
   # Same image, same DB, but SH_READONLY blocks every mutation + the medical sections,
-  # the connection is query_only, and there are NO tokens — so it cannot sync, call the
-  # LLM, or write, even if something tried. It just renders the latest shape + plan.
+  # the connection is query_only, and there are NO tokens — so it cannot sync or write,
+  # even if something tried. It just renders the latest shape + plan.
   sparinghorse-public:
     <<: *hardening
     image: sparinghorse:local
@@ -157,7 +154,7 @@ services:
       # det/compose-clock fails the suite if a service that opens the DB is missing this line.
       - SH_TZ=${SH_TZ:-}
       # - SH_PRIVATE_URL=https://private.example.com   # optional "Log in" link → your private console
-      # deliberately NO RUNALYZE_TOKEN / ANTHROPIC_API_KEY here
+      # deliberately NO RUNALYZE_TOKEN here
       # Header link — public-visible by design. Real values from the host .env; no personal data in this file.
       - SH_HOUSE_URL=${SH_HOUSE_URL:-}
       - SH_HOUSE_NAME=${SH_HOUSE_NAME:-}
@@ -181,10 +178,8 @@ services:
   #
   # ⚠ ITS OWN VOLUME. `./demo:/data` — NOT the shared `./data`. The demo must never be able to read
   # or write the real database, and no barrier inside the app is as good as not mounting the file.
-  # ⚠ NO SECRETS, NO SECRETS VOLUME. No Runalyze token, no Claude key, and deliberately no
-  # `SH_SECRETS_DB` mount: a public box should hold no credential, and `_demo_guard` also refuses
-  # `POST /api/secrets` so a visitor cannot paste one in. The plan explainer serves a narration
-  # baked beforehand with `SparingHorse.py demo-bake` (stored in the demo DB), flagged as a sample.
+  # ⚠ NO SECRETS, NO SECRETS VOLUME. Deliberately no `SH_SECRETS_DB` mount: a public box should hold
+  # no credential, and `_demo_guard` also refuses `POST /api/secrets` so a visitor cannot paste one in.
   sparinghorse-demo:
     <<: *hardening
     image: sparinghorse:local
@@ -204,7 +199,7 @@ services:
       # Give the demo the same clock as the rest of the stack, or its "today" is UTC and the
       # straddling week reads a day out. See the §TZ note on the private service.
       - SH_TZ=${SH_TZ:-}
-      # deliberately NO RUNALYZE_TOKEN / ANTHROPIC_API_KEY / SH_SECRETS_DB / SH_HOUSE_* here —
+      # deliberately NO RUNALYZE_TOKEN / SH_SECRETS_DB / SH_HOUSE_* here —
       # a demo carries no credentials and does not advertise the owner's other sites.
     volumes:
       # A NAMED VOLUME, not a bind mount, and deliberately: Docker creates it on first use, whereas a

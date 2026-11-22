@@ -10,6 +10,89 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.94.0] - 2026-11-23
+
+### Removed
+
+- **The optional language-model integration is removed; Sparing Horse is deterministic only.** Natural-language
+  race entry, competing-race advice, free-text plan adjustments, model-written readiness judgments and plan
+  narration are gone, together with their prompts, schemas, routes, dormant browser handlers and styles. The
+  structured race form and direct A/B/C priority controls remain. Session reflections still journal against a
+  day, away days still re-lay the week, and the re-plan diff, per-week limits and source panels still explain
+  the plan. (SH-88)
+- **The Claude key, three AI switches and prompt-only athlete context are gone from Settings and configuration.**
+  The Anthropic SDK and its transitive dependencies are gone from the hash-pinned install. Demo narration baking,
+  model health telemetry and the paid self-test scenarios are removed too. If a previous installation holds a
+  saved Claude key, clear it in Settings before upgrading; the old environment entries can be removed from the
+  host. Existing database history is not destructively rewritten.
+
+### Changed
+
+- **Readiness and medical safety are unchanged and entirely deterministic.** HRV, legs and sleep still set the
+  green/amber/red floor; the stop-symptom checkbox and curated note check still produce red+halt; a medical hold
+  still persists until explicitly cleared after medical clearance. The readiness card keeps its optional note,
+  and the active-adjustment banner keeps its Clear control.
+- The self-test battery is now deterministic end to end. A new `deterministic-only` guard keeps the retired
+  routes, settings, credentials, health fields, browser state and dependency absent while checking that the
+  structured priority, adjustment-clear, readiness and journal routes remain. Shared settings, secrets, privacy
+  and medical tests retain their deterministic assertions; the browser suite checks the cleaned Settings page.
+
+## [0.93.5] - 2026-11-22
+
+### Fixed
+
+- **A sleep record under 2 hours never counts as a night on the Health view.** Evening dozes, short morning dozes and
+  pieces of a night the watch mostly missed showed up as nights of a few minutes to an hour. A day with only such
+  records (or naps) now shows no night, and pressing Backfill once (Settings, Connections) clears the rows an earlier
+  sync wrote from them. A night recorded in pieces that are each under 2 hours shows no night. Display only: nothing
+  in the plan reads sleep. (SH-148)
+
+### Changed
+
+- **The "Weeks near the ceiling" source panel names the rule an app convention.** It follows the coaching practice of
+  three loading weeks and one lighter week (3:1), and says no study was found that tests the pattern or the 4-week
+  limit in runners. It used to say a named source was still to be added. (SH-90)
+
+### Removed
+
+- **Plan-render code nothing used since the plan's road layout.** The phase-section, week-strip and week-detail
+  renderers and their styles, the old phase bar's container and selector-state rules, and the finish-time strip and
+  regime bar rules are gone. Nothing on screen changes. (SH-92)
+
+## [0.93.4] - 2026-11-22
+
+### Fixed
+
+- **A distance or pace range in miles mode converts both ends.** Server text such as "18–22 km" or "5:30–5:40/km"
+  converted only its second end, so the durability card's Table view printed its bands as "18–14 mi", "22–16 mi" and
+  "26–19 mi" (0.93.3 routed those labels through the text converter). The converter now turns a distance range into
+  "11–14 mi" and a pace range into "8:51–9:07/mi", with either an en dash or a hyphen between the ends. The pace
+  half was a gap in the same helper before 0.93.3. Kilometre mode leaves every string unchanged.
+- **The "Backfill all history" button shows on narrow screens.** It moved into Settings, Connections, Full history in
+  0.89.3, but a rule from its earlier place still hid it on screens up to 760 px wide (phone, tablet split view,
+  narrow window): the block's title and note showed with no button. The rule is removed.
+- Self-test `units-text-ranges` (runs the converter in node; fails on the 0.93.3 helper).
+
+## [0.93.3] - 2026-11-22
+
+### Fixed
+
+- **The plan page's "older reading of your shape" banner names only what moved.** It used to print fitness and
+  fatigue on both sides every time, so when only the effective VO2max had changed it read the same two numbers
+  before and after. It now lists just the readings that moved since the plan was built (fitness, fatigue,
+  effective VO2max, in that order), on the "was" and the "now reads" side alike.
+- **A daytime nap no longer shows as the night's sleep in the Health view.** A sleep record that starts between
+  10:00 and 20:00 local time and lasts under 3 hours counts as a nap and is skipped; a day sleep of 3 hours or more
+  still counts as the main sleep. On a day with only a nap, the sync removes the sleep rows an earlier sync wrote
+  from that nap (sleep markers from Runalyze only; other rows of the day stay), except on the first date of the
+  fetch window, whose night began before the window and may lie outside it. Routine syncs read the last 60 days;
+  the Backfill button re-reads the whole sleep history and clears older nap rows.
+- **The durability card follows the km/miles setting.** The chart's x-axis ticks and unit label, the dot tooltips,
+  the headline, the horizon tiles, the intro line, the footnote and the Table view's band labels read in miles
+  when miles are selected. Tick positions and thresholds are unchanged.
+- Self-tests `seed-moved-banner` (runs the helper in node; skipped where node is absent) and an extended
+  `sleep-sync`; units checks for the durability chart and table in the local UI run.
+
 ## [0.93.2] - 2026-11-22
 
 ### Fixed

@@ -526,59 +526,26 @@
   .feas{font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 16px;
     border-left:2px solid var(--accent);padding-left:12px}
   .feas b{color:var(--text);font-weight:600}
-  /* §PRO — finish-time projection (the honesty valve: more runway → faster) + training-regime posture */
-  .finishcurve{display:flex;align-items:center;flex-wrap:wrap;gap:5px 9px;margin:-10px 0 16px;
-    padding-left:12px;font-size:12px;color:var(--muted)}
-  .fclabel{font-family:var(--serif);font-style:italic;color:var(--text)}
-  .fcpt b{font-family:var(--mono);color:var(--text);font-weight:600}
-  .fcpt.now b{color:var(--accent)}
-  .fcsep{opacity:.5}
-  .fcgain{font-family:var(--serif);font-style:italic;color:var(--text)}
   .fcstale{font-family:var(--serif);font-style:italic;color:var(--warn,#b45309);opacity:.95}
   /* §PRO14 — plan-level staleness. Deliberately a BANNER, not the finish strip's inline chip: the
      numbers a stale plan misreports are the weeks themselves, which is where the eye goes first. */
   .stalebanner{margin:2px 0 12px;padding:10px 13px;border-radius:3px;font-size:12.5px;
     line-height:1.5;border:1px solid color-mix(in oklab,var(--warn,#b45309),transparent 55%);
     background:color-mix(in oklab,var(--warn,#b45309),transparent 92%);color:var(--text)}
-  .regimebar{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;margin:2px 0 14px;
-    padding:9px 12px;border-radius:3px;font-size:12px;line-height:1.4;
-    border:1px solid var(--line);background:var(--surface2)}
-  .regimebar.assertive{border-color:color-mix(in oklab,var(--accent),transparent 55%);
-    background:color-mix(in oklab,var(--accent),transparent 92%)}
   .rgbadge{font-family:var(--mono);font-weight:700;font-size:11px;letter-spacing:0;
     color:var(--muted);white-space:nowrap}
-  .regimebar.assertive .rgbadge{color:var(--accent)}
-  .rgreason{color:var(--muted)}
   .rgride{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--muted);text-align:right}
-  .phases{display:flex;gap:3px;margin:6px 0 4px;height:34px;border-radius:3px;overflow:hidden}
   .phaseseg{display:flex;flex-direction:column;justify-content:center;align-items:center;
     color:var(--text);font-family:var(--mono);font-size:11px;text-align:center;padding:0 4px;
     background:color-mix(in oklab,var(--accent),var(--surface-2) max(var(--mix),40%))}   /* 0.57.0: the first segment mixed only 20% surface — 4.3:1 for the dark label once the opacity dimming went; 40% clears 4.5 */
   .phaseseg b{font-size:11px}
-  /* the phase bar is a selector: each segment reveals its own phase's weeks below */
-  /* 0.56.1: the inactive state used opacity, which halves the label's contrast; it is a desaturated fill now, and the active phase keeps its ring */
-  .phaseseg{cursor:pointer;filter:saturate(.55);transition:filter .15s,box-shadow .15s}
-  .phaseseg:hover{filter:saturate(.85)}
-  .phaseseg.active{filter:none;box-shadow:inset 0 0 0 2px var(--accent)}
-  /* dark themes: the fill is clamped toward the surface so the light label clears 4.5:1 on every segment (the first
-     segments mixed only 20% surface into a bright accent, which no ink reads on); the phase's hue still shows */
-  [data-theme="dark"] .phaseseg{background:color-mix(in oklab,var(--accent),var(--surface-2) max(var(--mix),58%))}
-  /* only the active phase's weeks are shown; the rest live behind their bar segment */
-  .phasepanel{display:none}
-  .phasepanel.active{display:block}
-  /* week strip — a second-level selector INSIDE a phase (echoes the phase bar): one segment per
-     week, only the selected week's detail is shown below, keeping the tile glanceable on load */
-  .weekstrip{display:flex;gap:3px;margin:10px 0 8px;border-radius:3px;overflow:hidden}
   .weekseg{flex:1;display:flex;align-items:center;justify-content:center;gap:3px;min-width:30px;
     font-family:var(--mono);font-size:11px;line-height:1;padding:6px 3px;cursor:pointer;
     color:var(--text);background:color-mix(in oklab,var(--accent),var(--surface-2) 75%);
     transition:background-color .15s,box-shadow .15s}   /* state by fill, not opacity (0.56.1 rule) */
   .weekseg:hover{background:color-mix(in oklab,var(--accent),var(--surface-2) 55%)}
-  .weekseg.active{background:color-mix(in oklab,var(--accent),var(--surface-2) 30%);box-shadow:inset 0 0 0 2px var(--accent)}
   .weekseg.wsdown{background:color-mix(in oklab,var(--muted),var(--surface-2) 35%)}  /* recovery (down) week */
   .weekseg .wlock{font-size:11px;opacity:.8}
-  .weekdetail{display:none}
-  .weekdetail.active{display:block}
   .zones{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
   .zone{font-family:var(--mono);font-size:12px;border:1px solid var(--line);border-radius:3px;
     padding:5px 10px;color:var(--muted)}
@@ -759,7 +726,6 @@
   .srun{flex-basis:100%;margin-left:1.4em;color:var(--muted);font-size:11px}
   .srun .brkrun[data-act-id]{cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px}
   .srun .brkrun[data-act-id]:hover{color:var(--text)}
-  .adjreply{margin-bottom:5px;color:var(--text);line-height:1.45}
   .acbadge{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:3px;white-space:nowrap}
   .acbadge.lo{color:var(--ok);border:1px solid color-mix(in oklab,var(--ok),transparent 60%)}
   .acbadge.mid{color:var(--warn);border:1px solid color-mix(in oklab,var(--warn),transparent 55%)}
@@ -780,8 +746,6 @@
   .wk .wlock{font-size:12px;margin-left:1px;opacity:.8}
   .wsi.qs{color:var(--accent)}
   .wfz{color:var(--ok-ink);font-size:12px}   /* the -ink tokens are the text-safe hues (0.56.1) */
-  .phasehdr{font-family:var(--serif);font-weight:600;font-size:16px;margin:22px 0 2px;
-    display:flex;justify-content:space-between;align-items:baseline;gap:12px}
   /* objectives manager + re-plan diff */
   .objs{display:flex;flex-direction:column;gap:7px;margin:6px 0 12px}
   .obj{display:flex;align-items:center;gap:10px;font-size:13px;
@@ -810,7 +774,7 @@
      affordance is the hover/focus, not a control competing with the remove button for attention. */
   .obj .odate{font-family:var(--mono);font-size:12px;color:var(--muted);background:none;
     border:1px solid transparent;border-radius:3px;padding:1px 3px;margin:-1px -3px;cursor:pointer}
-  .setrow.flagrow .flaglbl{display:flex;align-items:center;gap:8px;cursor:pointer}   /* 0.56.0 — the AI switches */
+  .setrow.flagrow .flaglbl{display:flex;align-items:center;gap:8px;cursor:pointer}
   .setrow.flagrow input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
   .obj .odate-ro{font-family:var(--mono);font-size:12px;color:var(--muted)}   /* 0.55.1 — the public box's date is text, not a control (U1) */
   .obj .odate:hover{border-color:var(--line);color:var(--text)}
@@ -828,60 +792,18 @@
   .addobj{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:6px}
   .addobj input,.addobj select{font-family:var(--sans);font-size:12px;color:var(--text);
     background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:6px 8px}
-  /* natural-language objective parse (LLM, §6c) */
-  .nlobj{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:10px 0 8px}
-  .nlobj input{font-family:var(--sans);font-size:12px;color:var(--text);min-width:240px;
-    background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:6px 8px}
-  #ao_parse{font-size:12px;padding:6px 11px;border:1px solid color-mix(in oklab,var(--accent),transparent 40%);
-    color:var(--accent);background:color-mix(in oklab,var(--accent),transparent 92%)}
-  #ao_parse:hover{border-color:var(--accent)}
-  .nlinterp{font-size:11.5px;color:var(--muted);flex-basis:100%}
-  .nlinterp.guess{color:var(--warn)} .nlinterp.err{color:var(--danger)}
-  /* multi-objective conflict adjudication (LLM advises, engine periodizes, §6c) */
-  .conflictrow{margin:10px 0}
-  #adjBtn{font-size:12px;padding:6px 11px;border:1px solid color-mix(in oklab,var(--warn),transparent 40%);
-    color:var(--warn);background:color-mix(in oklab,var(--warn),transparent 90%)}
-  #adjBtn:hover{border-color:var(--warn)}
-  .adjudbox{border:1px solid var(--line);border-radius:3px;padding:13px 16px;margin-top:10px;
-    background:color-mix(in oklab,var(--warn),transparent 95%)}
-  .adjudbox .exh{font-family:var(--serif);font-weight:600;font-size:14px;margin-bottom:8px}
-  .adjudbox .expts{margin:0;padding-left:18px;font-size:13px;line-height:1.5}
-  .adjudbox .expts li{margin-bottom:8px}
-  .adjudbox .exfoot{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:8px;opacity:.7}
-  /* qualitative adjustment (LLM proposes, engine clamps, §6c) */
+  /* active adjustments and medical holds */
   .adjbox,.adjmed{border-radius:3px;padding:11px 14px;margin:12px 0;font-size:13px;line-height:1.5}
   .adjbox{border:1px solid var(--accent);background:color-mix(in oklab,var(--accent),transparent 92%)}
   .adjmed{border:1px solid var(--danger);background:color-mix(in oklab,var(--danger),transparent 88%)}
   .adjh{font-family:var(--mono);font-size:12px;letter-spacing:0;color:var(--accent)}
   .adjmed .adjh{color:var(--danger)}
   .adjmeta{color:var(--muted);font-size:12px;margin-top:4px}
-  .adjhint{color:var(--muted);font-size:12px;line-height:1.4;margin-top:5px}
-  .adjhint b{color:var(--text);font-weight:600}
   .gradnote{margin:6px 0 2px;padding:8px 11px;border-radius:3px;font-size:12px;line-height:1.45;
     color:var(--text);border:1px solid color-mix(in oklab,var(--ok),transparent 60%);
     background:color-mix(in oklab,var(--ok),transparent 90%)}
   .adjclamp{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:5px}
-  .adjclamp.err{color:var(--danger)}
-  .adjask{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin:12px 0 4px}
-  .adjask input{flex:1;min-width:240px;font-family:var(--sans);font-size:12px;color:var(--text);
-    background:var(--surface-2);border:1px solid var(--line);border-radius:3px;padding:6px 8px}
-  #adj_propose{font-size:12px;padding:6px 11px;border:1px solid color-mix(in oklab,var(--accent),transparent 40%);
-    color:var(--accent);background:color-mix(in oklab,var(--accent),transparent 92%)}
-  #adj_propose:hover{border-color:var(--accent)}
-  .adjpreview{flex-basis:100%}
-  .adjprop{border:1px dashed var(--line);border-radius:3px;padding:9px 12px;font-size:12.5px;margin-top:4px}
   .eased{color:var(--accent);font-size:12px}
-  /* plan explanation (LLM narrates the engine's numbers, §6c) */
-  .explainrow{margin:12px 0 0}
-  #explainBtn{font-size:12px;padding:6px 11px;border:1px solid color-mix(in oklab,var(--accent),transparent 40%);
-    color:var(--accent);background:color-mix(in oklab,var(--accent),transparent 92%)}
-  #explainBtn:hover{border-color:var(--accent)}
-  .explainbox{border:1px solid var(--line);border-radius:3px;padding:14px 16px;margin-top:10px;
-    background:color-mix(in oklab,var(--accent),transparent 95%)}
-  .explainbox .exh{font-family:var(--serif);font-weight:600;font-size:15px;margin-bottom:8px}
-  .explainbox .expts{margin:0;padding-left:18px;font-size:13px;line-height:1.6}
-  .explainbox .exchange{margin-top:10px;padding-top:9px;border-top:1px solid var(--line);font-size:12.5px}
-  .explainbox .exfoot{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:9px;opacity:.7}
   .diff{border:1px solid var(--accent);border-radius:3px;padding:11px 14px;margin:12px 0;
     background:color-mix(in oklab,var(--accent),transparent 92%)}
   .diff .dh{font-family:var(--mono);font-size:12px;color:var(--accent);letter-spacing:0}
@@ -1190,7 +1112,6 @@
     .motto{display:none}
     .bar{margin-left:auto;gap:8px}
     .bar .primary,.bar .ghost{font-size:12px;padding:7px 11px}
-    #backfillBtn{display:none}                        /* rare one-time admin op — desktop only */
     /* UX-11 — the profile hint's 320px reserve (for the absolute legend) would crush it to a
        sliver here; the legend simply wraps below the hint instead */
     .profhint{padding-right:0}
@@ -1256,19 +1177,16 @@
   #tiles .tile[data-m="fatigue"]{ --accent: var(--accent3); }
   #tiles .tile[data-m="form"]{ --accent: var(--accent4); }
   #tiles .tile::before{ background: var(--accent); }
-  /* Plan phases — keyed by data-pk so the hue is stable regardless of segment count/order, and set on
-     BOTH the bar segment AND its panel so the week strip + week cards inherit the phase's hue (was
+  /* Plan phases — keyed by data-pk so the hue is stable regardless of segment count/order (was
      always terracotta). Chain segments (peak2/taper2/bridge2…) match by prefix. rebase = the terracotta
      we started with; taper cycles back to terracotta (4 hues, 5 phases — the two low-volume bookends). */
-  .phaseseg[data-pk="rebase"],  .phasepanel[data-pk="rebase"] { --accent: var(--accent1); }
+  .phaseseg[data-pk="rebase"] { --accent: var(--accent1); }
   /* §CHAIN2b (0.72.1): base/build match by PREFIX too — a second cycle's base1/build1 read as their
      phase, not as the default terracotta; a recovery block is a low-volume bookend like the taper. */
-  .phaseseg[data-pk^="base"],   .phasepanel[data-pk^="base"]  { --accent: var(--accent2); }
-  .phaseseg[data-pk^="build"],  .phasepanel[data-pk^="build"],
-  .phaseseg[data-pk^="bridge"], .phasepanel[data-pk^="bridge"]{ --accent: var(--accent3); }
-  .phaseseg[data-pk^="peak"],   .phasepanel[data-pk^="peak"]  { --accent: var(--accent4); }
-  .phaseseg[data-pk^="taper"],  .phasepanel[data-pk^="taper"],
-  .phaseseg[data-pk^="recovery"],.phasepanel[data-pk^="recovery"]{ --accent: var(--accent1); }
+  .phaseseg[data-pk^="base"]  { --accent: var(--accent2); }
+  .phaseseg[data-pk^="build"], .phaseseg[data-pk^="bridge"]{ --accent: var(--accent3); }
+  .phaseseg[data-pk^="peak"]  { --accent: var(--accent4); }
+  .phaseseg[data-pk^="taper"], .phaseseg[data-pk^="recovery"]{ --accent: var(--accent1); }
   /* (0.56.1: the opacity dimming that lived here moved to a desaturated fill — see .phaseseg above) */
   /* SH-86c — the road's week bars take the SAME hues on a bar-only variable: --ph, never --accent
      (the rings and chips around the road read --accent for their own meanings) */

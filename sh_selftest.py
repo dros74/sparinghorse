@@ -1227,8 +1227,8 @@ def _stc_rest_streaks():
     detail["block"] = e2e
 
     # (f) ⭐ THE PUBLISHED INTENT IS THE WEEK THE ATHLETE GETS. `intent_km` is the only "what was
-    # asked of this week" number in the payload (det/intent-bar), it is published on the public box
-    # and it feeds the explainer's volume range. When the lay stops absorbing charge the governor's
+    # asked of this week" number in the payload (det/intent-bar), and it is published on the public
+    # box. When the lay stops absorbing charge the governor's
     # projection FREEZES, no other test ever binds, and the search runs away: pre-§REST it reached
     # the 700 ceiling (intent ≈ 90 km on a 49 km week); under §REST's shed it stopped at the next
     # ceiling instead and published 78.6 km against a 58.8 km lay on the live plan — the same
@@ -2270,79 +2270,81 @@ def _stc_auth():
                got={**detail, "failures": fails or "none"})
 
 
-def _stc_ai_gates():
-    """§S5 (0.56.0) — the AI switches decide whether a call leaves the box at all. A fake Anthropic
-    client records calls; with judgment OFF (the default) a check-in with a note and a free-text
-    adjustment make NO call and the adjustment answers 403; with judgment ON the check-in makes one;
-    narration and parsing off answer 403 without a call. `llm_available()` is true throughout, so
-    the switch, not the key, is what is being tested."""
-    import sqlite3 as _sq
-    calls = []
-
-    class _Blk:
-        def __init__(self, text):
-            self.type, self.text = "text", text
-
-    class _Resp:
-        def __init__(self, text):
-            self.stop_reason, self.content = "end_turn", [_Blk(text)]
-
-    class _Msgs:
-        def create(self, **kw):
-            calls.append(kw.get("system", "")[:40])
-            return _Resp(S.json.dumps({"verdict": "green", "action": "run as planned", "reasons": ["fine"],
-                                       "stop_symptom_detected": False}))
-
-    class _Fake:
-        messages = _Msgs()
-
-    m = _sq.connect(":memory:"); m.row_factory = _sq.Row
-    m.executescript(S.SCHEMA)
-    saved_get, saved_anth, saved_ro, saved_demo = S.get_db, S._anthropic, S.READONLY, S.DEMO
+def _stc_deterministic_only(db):
+    """SH-88 — retired integration surfaces cannot return. The identifiers are assembled so this
+    guard's own source cannot satisfy a literal source scan."""
+    import ast
+    from pathlib import Path
+    provider = "anth" + "ropic"
+    legacy_secret = provider + "_api_key"
+    legacy_context = "athlete" + "_context"
+    legacy_prefix = "a" + "i_"
+    legacy_health = "l" + "lm"
+    retired_paths = {
+        "/api/objectives/" + "parse", "/api/objectives/" + "adjudicate",
+        "/api/adjustment/" + "propose", "/api/adjustment/" + "apply",
+        "/api/plan/" + "explain",
+    }
+    required_paths = {
+        "/api/objectives/<int:oid>/priority", "/api/adjustment/clear",
+        "/api/readiness", "/api/log/note",
+    }
     fails, detail = [], {}
+    paths = {r.rule for r in S.app.url_map.iter_rules()}
+    detail["retired_routes_present"] = sorted(paths & retired_paths)
+    detail["required_routes_missing"] = sorted(required_paths - paths)
+    if paths & retired_paths:
+        fails.append(f"retired routes returned: {sorted(paths & retired_paths)}")
+    if required_paths - paths:
+        fails.append(f"deterministic routes were removed: {sorted(required_paths - paths)}")
+
+    setting_keys = {s["key"] for s in S.current_settings(db)}
+    if legacy_context in setting_keys or any(k.startswith(legacy_prefix) for k in setting_keys):
+        fails.append("a retired setting is still exposed")
+    secret_keys = {s["key"] for s in S.SECRET_SPEC}
+    if legacy_secret in secret_keys:
+        fails.append("the retired provider secret is still exposed")
+    cfg_fields = set(S.config()._fields)
+    if legacy_secret in cfg_fields or legacy_context in cfg_fields:
+        fails.append("the runtime snapshot still carries retired fields")
+    health = S.app.test_client().get("/healthz").get_json() or {}
+    if legacy_health in health or legacy_prefix.rstrip("_") in health:
+        fails.append("health telemetry still exposes retired availability fields")
+    detail["settings"] = sorted(setting_keys)
+    detail["health_keys"] = sorted(health)
+
+    source = Path("SparingHorse.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imports.add(node.module.split(".")[0])
+    if provider in imports or provider in Path("requirements.txt").read_text(encoding="utf-8").lower():
+        fails.append("the retired provider dependency is still present")
+    ui = (S.UI_SOURCE + S.SELFTEST_HTML).lower()
+    if provider in ui or legacy_context in ui or legacy_health + "_ok" in ui:
+        fails.append("the browser source still contains retired integration state")
+
+    mem = S.sqlite3.connect(":memory:")
     try:
-        S.get_db = lambda: m; S._anthropic = lambda: _Fake(); S.READONLY = False; S.DEMO = False
-        c = S.app.test_client()
-        if not S.llm_available():
-            fails.append("the fake client does not count as an available LLM")
-        r = c.post("/api/readiness", json={"note": "legs heavy, slept badly", "energy": "heavy"})
-        detail["checkin_off"] = (r.status_code, len(calls))
-        if r.status_code != 200 or calls:
-            fails.append(f"judgment OFF: a check-in made {len(calls)} call(s) / answered {r.status_code}")
-        r = c.post("/api/adjustment/propose", json={"text": "knee is sore"})
-        detail["propose_off"] = (r.status_code, len(calls))
-        if r.status_code != 403 or calls or (r.get_json() or {}).get("ai_off") != "judgment":
-            fails.append(f"judgment OFF: the adjustment chat answered {r.status_code} with {len(calls)} call(s)")
-        S.set_meta(m, "set:ai_judgment", "1"); m.commit()
-        r = c.post("/api/readiness", json={"note": "legs heavy, slept badly", "energy": "heavy"})
-        detail["checkin_on"] = (r.status_code, len(calls))
-        if r.status_code != 200 or len(calls) != 1:
-            fails.append(f"judgment ON: a check-in made {len(calls)} call(s) (want 1) / {r.status_code}")
-        n = len(calls)
-        S.set_meta(m, "set:ai_narration", "0"); S.set_meta(m, "set:ai_parsing", "0"); m.commit()
-        r = c.post("/api/plan/explain", json={})
-        if r.status_code != 403 or len(calls) != n:
-            fails.append(f"narration OFF: explain answered {r.status_code}, calls {len(calls) - n}")
-        r = c.post("/api/objectives/parse", json={"text": "sub-45 10k in October"})
-        if r.status_code != 403 or len(calls) != n:
-            fails.append(f"parsing OFF: parse answered {r.status_code}, calls {len(calls) - n}")
-        r = c.post("/api/objectives/adjudicate", json={})
-        if r.status_code != 403 or len(calls) != n:
-            fails.append(f"parsing OFF: adjudicate answered {r.status_code}, calls {len(calls) - n}")
-        h = c.get("/healthz").get_json() or {}
-        if h.get("ai") != {"narration": False, "parsing": False, "judgment": True}:
-            fails.append(f"/healthz does not report the switches: {h.get('ai')}")
-        r = c.post("/api/settings", json={"ai_judgment": "maybe"})
-        if r.status_code != 400:
-            fails.append("a switch accepted a value other than 0/1")
+        mem.executescript(S.SCHEMA)
+        cols = {r[1] for r in mem.execute("PRAGMA table_info(selftest_runs)")}
+        if legacy_health in cols:
+            fails.append("a fresh self-test table still carries the retired column")
+        report = _selftest_report([], "det")
+        if legacy_health in report["env"]:
+            fails.append("a new self-test report still carries the retired environment flag")
+        save_selftest_run(mem, report)
     finally:
-        S.get_db, S._anthropic, S.READONLY, S.DEMO = saved_get, saved_anth, saved_ro, saved_demo
-        m.close()
-    return _st("det", "ai-gates",
-               "§S5 — with judgment off a check-in and the free-text chat make no LLM call (the chat "
-               "answers 403); on, the check-in makes one; narration/parsing off answer 403 with no "
-               "call; /healthz reports the switches; a switch takes only 0/1",
-               passed=not fails, expect="no call unless the switch is on", got={**detail, "failures": fails or "none"})
+        mem.close()
+    return _st("det", "deterministic-only",
+               "SH-88: retired routes, settings, secret, health fields, browser state, provider "
+               "dependency and self-test status stay absent; deterministic priority, adjustment-clear, "
+               "readiness and journal routes remain",
+               passed=not fails, expect="no retired integration surface; deterministic controls intact",
+               got={"violations": fails or "none", **detail})
 
 
 def _stc_limits(db):
@@ -3141,7 +3143,7 @@ def _stc_demo_guard():
     try:
         S.DEMO = True
         # (a) the refusals
-        for meth, path, body in (("post", "/api/secrets", {"key": "anthropic_api_key", "value": "sk-x"}),
+        for meth, path, body in (("post", "/api/secrets", {"key": "suunto_client_id", "value": "x"}),
                                  ("post", "/api/sync", {}),
                                  ("post", "/api/suunto/push", {}),
                                  ("post", "/api/selftest/run", {}),
@@ -3162,10 +3164,7 @@ def _stc_demo_guard():
         # so the revert passes and the setting quietly becomes writable. Measured — that is exactly
         # what happened on the first cut of this det. [[revert-tests-must-be-seen-to-fail]]
         for key, val in (("private_url", "https://example.com"), ("house_url", "https://example.com"),
-                         ("house_name", "x"),
-                         # 0.55.1 (review S9): the process clock and the prose the next visitor
-                         # reads in Settings and every prompt carries
-                         ("tz", "Europe/Lisbon"), ("athlete_context", "x")):
+                         ("house_name", "x"), ("tz", "Europe/Lisbon")):
             r = client.post("/api/settings", json={key: val})
             detail[f"settings:{key}"] = r.status_code
             if r.status_code != 403:
@@ -3549,53 +3548,6 @@ def _stc_av_public_strip():
                "§AV/H7 — av_dates/av_shed stripped from EVERY phase (re-base + chain keys) on the public "
                "/api/plan AND /api/log, kept on the private view; /api/availability blocked on the public box",
                passed=not fails, expect="no av trace on public plan+log · private keeps them · endpoint gated",
-               got="ok" if not fails else f"fails: {fails}", output=detail)
-
-
-def _stc_plan_summary():
-    """§6c — the explainer's grounding summary must BUILD: for an assertive chain plan (no re-base) and
-    for a caution plan with one. Since `bd7df91` (2026-07-04) `_plan_summary_for_llm` read `rb` without
-    binding it — every /api/plan/explain answered 502 "name 'rb' is not defined" for seven weeks, and the
-    LLM-gated plan-explain det could not see it on a keyless box (found verifying the Gemini review
-    2026-08-21; its #5 was adjacent). Also: phase_blocks must cover the chain segments, not just the
-    classic four, and estimate_ctl must stay out of the narrator's reach. Pure — no LLM, no DB."""
-    fails, detail = [], {}
-    wk = lambda start, **x: {"wk": 1, "start": start, "km": 30, "runs": 4, "proj_acwr": 1.1,
-                             "sessions": [{"date": start, "kind": "easy", "km": 8}], **x}
-    chain = {"phases": [{"key": "base", "kind": "base"}, {"key": "bridge1", "kind": "bridge"},
-                        {"key": "peak1", "kind": "peak"}],
-             "base": {"weeks": [wk("2026-08-10")], "end_ctl": 50},
-             "bridge1": {"weeks": [wk("2026-08-17", sessions=[{"date": "2026-08-18", "kind": "vo2",
-                                                                "km": 10, "reps": 5}])], "end_ctl": 55},
-             "peak1": {"weeks": [wk("2026-08-24")], "end_ctl": 60},
-             "feasibility": {"projected_ctl": 60, "estimate_ctl": 99}, "pace_zones": {"easy_top": "6:30/km"}}
-    caution = {"phases": [{"key": "rebase", "kind": "rebase"}, {"key": "base", "kind": "base"}],
-               "rebase": {"weeks": [wk("2026-08-03")], "start": "2026-08-03", "end_ctl": 40, "end_atl": 38},
-               "base": {"weeks": [wk("2026-08-10")]}, "pace_zones": {}}
-    try:
-        s = S._plan_summary_for_llm(chain, None)
-        pb = {k: v for k, v in (s.get("phase_blocks") or {}).items() if v}
-        detail["chain"] = {"phase_blocks": sorted(pb), "weeks": s.get("weeks"), "rebase_start": s.get("rebase_start")}
-        if s.get("rebase_start") is not None:
-            fails.append("chain: phantom rebase_start")
-        if not (pb.get("bridge1") and pb.get("peak1") and pb["bridge1"].get("quality") == ["vo2"]):
-            fails.append(f"chain: phase_blocks miss the chain segments ({sorted(pb)})")
-        if len(s.get("weeks") or []) != 3 or not any(w.startswith("bridge1 ") for w in s["weeks"]):
-            fails.append(f"chain: weeks {s.get('weeks')}")
-        if "estimate_ctl" in (s.get("feasibility") or {}):
-            fails.append("chain: estimate_ctl reached the narrator")
-        s2 = S._plan_summary_for_llm(caution, {"x": 1})
-        detail["caution"] = {"rebase_start": s2.get("rebase_start"), "rebase_end_ctl": s2.get("rebase_end_ctl")}
-        if s2.get("rebase_start") != "2026-08-03" or s2.get("rebase_end_ctl") != 40 or s2.get("rebase_end_atl") != 38:
-            fails.append(f"caution: rebase fields {detail['caution']}")
-        if s2.get("last_replan") != {"x": 1}:
-            fails.append("caution: the re-plan diff was not carried")
-    except Exception as e:
-        fails.append(f"raised {type(e).__name__}: {e}")
-    return _st("det", "plan-summary",
-               "§6c — the explainer's summary builds for chain + caution plans (no unbound `rb`); "
-               "phase_blocks cover the chain segments; re-base fields bound; estimate_ctl withheld",
-               passed=not fails, expect="builds · chain segments summarized · re-base bound",
                got="ok" if not fails else f"fails: {fails}", output=detail)
 
 
@@ -4723,26 +4675,7 @@ def _stc_readiness_provenance():
     if note_only.get("evidence") != 0:
         fails.append("saving only a note still counted as reporting legs and sleep")
 
-    # (e) the narrator is handed "not reported", never a fabricated "ok" (the §H6 lesson: a narrator
-    # told something that is not a fact will state it as one)
-    seen = {}
-    real_av, real_json, real_ai = S.llm_available, S.llm_json, S.ai_enabled
-    try:
-        S.llm_available = lambda: True
-        S.ai_enabled = lambda db, f: True      # 0.56.0 — the judgment switch is off by default; this det is about the narrator's INPUT
-        S.llm_json = lambda system, user, schema, **kw: (seen.update(user=user)
-                                                         or {"ok": True, "verdict": "green"})
-        S.assess_readiness(m, None)
-    finally:
-        S.llm_available, S.llm_json, S.ai_enabled = real_av, real_json, real_ai
-    u = (seen.get("user") or "")
-    if "not reported" not in u:
-        fails.append(f"the narrator was handed a fabricated value instead of 'not reported': {u!r}")
-    for line in u.splitlines():
-        if line.startswith(("Legs/energy:", "Sleep:")) and line.strip().endswith("ok"):
-            fails.append(f"the narrator was told {line!r} on a day with no check-in")
-
-    # (f) the WRITE path stores nothing for an unset dropdown — but still rejects a bad value
+    # (e) the WRITE path stores nothing for an unset dropdown — but still rejects a bad value
     src = open("SparingHorse.py", encoding="utf-8").read().split("def api_readiness_post")[1][:900]
     if 'or "ok"' in src:
         fails.append('the POST still defaults an unset dropdown to "ok" — it writes a declaration '
@@ -4750,14 +4683,14 @@ def _stc_readiness_provenance():
     if "READINESS_ENERGY" not in src:
         fails.append("the POST stopped validating the check-in vocabulary")
 
-    # (g) the form must not pre-select a value that was never chosen
+    # (f) the form must not pre-select a value that was never chosen
     js = S.APP_JS
     if 'c.energy||"ok"' in js or 'c.sleep||"ok"' in js:
         fails.append("the check-in dropdowns still pre-select 'ok', so the form looks answered")
     if '["","Legs: —"]' not in js:
         fails.append("the dropdowns carry no unset option")
 
-    # (h) the PUBLIC box is unaffected: its copy is generated fresh and carries no check-in provenance
+    # (g) the PUBLIC box is unaffected: its copy is generated fresh and carries no check-in provenance
     pub = S.public_view("readiness", {"date": "2026-08-25",
                                       "assessment": {"verdict": "green", "action": "Good to go — "
                                                      "today's session is on.", "public": True},
@@ -4769,8 +4702,8 @@ def _stc_readiness_provenance():
                "§H7 absence is not a declaration: a day with no check-in and no HRV publishes "
                "evidence=0/unconfirmed and never claims 'All signals normal', an explicit report "
                "still counts as reported, the VERDICT logic is unchanged, a note-only check-in "
-               "asserts nothing about the body, the narrator is told 'not reported', the POST stores "
-               "no fabricated 'ok', the form pre-selects nothing, and the public box is unaffected",
+               "asserts nothing about the body, the POST stores no fabricated 'ok', the form "
+               "pre-selects nothing, and the public box is unaffected",
                passed=not fails,
                expect="zero signals ⇒ honest copy + evidence 0; verdicts unmoved; nothing fabricated",
                got={"violations": fails or "none", "no_checkin": {"evidence": a.get("evidence"),
@@ -4884,87 +4817,6 @@ def _stc_efficiency():
                expect="raw trend published; aerobic-only; two panels not twin axes; private",
                got={"violations": fails or "none", "n": out["n"], "z2_top": z2,
                     "trend": out["trend"], "temp": out.get("temp")})
-
-
-def _stc_readiness_session_aware():
-    """§H6 — the readiness narrator knows what today's session IS, and may not soften it.
-
-    `llm_readiness` received HRV, legs, sleep and the free-text note — and nothing about the day. So
-    on a 4×2min VO₂ day it wrote "run as planned at an easy, conversational effort": green's verb
-    with amber's qualifier, printed directly above a card reading INTERVAL SESSION. I caught
-    it on my own card (2026-08-25).
-
-    That is the ENGINE_SCIENCE §9 crossing, not merely clumsy copy — telling a runner to take a
-    prescribed interval session conversationally IS a prescription change, and §9 allows the LLM to
-    narrate and to ESCALATE caution, never to prescribe. The deterministic clamp enforced §9 on the
-    VERDICT and never looked at the prose. Limb (b) is the fix as a TOOTH rather than as a prompt:
-    a prompt is a stress test, not a gate."""
-    fails = []
-    hard = {"kind": "interval", "km": 5.5, "pace_zone": "5:05/km interval",
-            "note": "short VO₂ touch — 10min easy wu + 4×2min @ interval w/ 2min jog"}
-    easy = {"kind": "easy", "km": 10.0, "pace_zone": "6:52/km easy", "note": "easy run"}
-    engine_action = "Good to go — run today's prescribed session as planned."
-    soft = "Run as planned at an easy, conversational effort."
-    kept = "Good to go — hit the 4×2min at interval pace as prescribed."
-
-    # (a) the session actually reaches the narrator's prompt
-    brief = S._session_brief(hard)
-    if "INTERVAL" not in brief.upper() or "5:05" not in brief:
-        fails.append(f"the session brief does not describe the session: {brief!r}")
-    if S._session_brief(None) == S._session_brief(hard):
-        fails.append("a missing plan and a prescribed interval read identically to the narrator")
-    seen = {}
-    real_llm_json = S.llm_json
-    try:
-        S.llm_json = lambda system, user, schema, **kw: (seen.update(system=system, user=user)
-                                                         or {"ok": True, "verdict": "green"})
-        S.llm_readiness({"state": None}, "ok", "ok", "", hard)
-    finally:
-        S.llm_json = real_llm_json
-    if "INTERVAL" not in (seen.get("user") or "").upper():
-        fails.append("llm_readiness never puts the prescribed session in its prompt")
-    sysmsg = (seen.get("system") or "").lower()
-    if "green=run as planned," in sysmsg:
-        fails.append("the system prompt still glosses green with amber's vocabulary")
-
-    # (b) ⭐ THE REGRESSION — green + a HARD session + softening prose ⇒ the prose is dropped
-    got = S._guard_session_action(soft, "green", hard, engine_action)
-    if got != engine_action:
-        fails.append(f"a green light let the narrator soften a prescribed interval session: {got!r}")
-    for kind in ("tempo", "threshold", "long_mp", "race"):
-        if S._guard_session_action(soft, "green", {"kind": kind}, engine_action) != engine_action:
-            fails.append(f"a {kind} session was left softenable")
-
-    # (c) …but a CORRECT green narration is kept — the guard is not a mute button
-    if S._guard_session_action(kept, "green", hard, engine_action) != kept:
-        fails.append("the guard discarded a correct interval narration")
-
-    # (d) …and it must not over-fire: on an EASY day "easy" is the right word, and on AMBER/RED
-    # "easy" is the whole point (the LLM escalating is the behaviour §9 wants).
-    if S._guard_session_action(soft, "green", easy, engine_action) != soft:
-        fails.append("the guard fired on an easy day, where 'easy' is correct")
-    for v in ("amber", "red"):
-        if S._guard_session_action(soft, v, hard, engine_action) != soft:
-            fails.append(f"the guard fired on {v}, suppressing an ESCALATION §9 explicitly allows")
-
-    # (e) the wiring: today_readiness must resolve the session BEFORE it assesses, or the narrator
-    # is blind again no matter how good the prompt is.
-    import inspect
-    src = inspect.getsource(S.today_readiness)
-    if src.index("todays_session(db") > src.index("assess_readiness(db"):
-        fails.append("today_readiness still assesses BEFORE resolving the session — the narrator is blind")
-    if "assess_readiness(db, checkin, session)" not in src:
-        fails.append("today_readiness does not pass the session into assess_readiness")
-    return _st("det", "readiness-session-aware",
-               "§H6 the readiness narrator is told what today's session is and may not soften it: the "
-               "session reaches the prompt, green + a prescribed interval/tempo/MP session drops any "
-               "'take it easy' narration for the engine's wording, a correct narration survives, and "
-               "the guard never fires on an easy day or on amber/red (where escalating is the point)",
-               passed=not fails,
-               expect="session in prompt; green+hard+softening ⇒ engine wording; easy/amber/red untouched",
-               got={"violations": fails or "none", "brief": brief,
-                    "guard_on_hard_green": S._guard_session_action(soft, "green", hard, engine_action),
-                    "guard_on_easy_green": S._guard_session_action(soft, "green", easy, engine_action)})
 
 
 def _stc_forecast_decomposition():
@@ -9102,14 +8954,13 @@ def _stc_settings():
     finally:
         _os.environ.pop(T["env"], None)
     mem.close()
-    # validation guard: markup-break + url-scheme (XSS) + city-format + IANA-tz; athlete_context is free
+    # validation guard: markup-break + url-scheme (XSS) + IANA-tz
     checks = [("house_url", "https://ok.com", True), ("house_url", "ftp://x", False),
               ("house_url", "javascript:alert(1)", False), ("house_name", 'a"b', False),
               ("house_name", "My Site", True),
               ("tz", "Europe/Luxembourg", True), ("tz", "Not/AZone", False),
               ("private_url", "https://pvt.example.com", True), ("private_url", "javascript:1", False),
-              ("private_url", 'https://x"y', False),
-              ("athlete_context", "masters runner <returning>", True)]
+              ("private_url", 'https://x"y', False)]
     for key, val, want in checks:
         if S.validate_setting(key, val)[0] != want:
             fails.append(f"validate({key},{val!r}) ≠ {want}")
@@ -9157,11 +9008,11 @@ def _stc_runtime_config():
         # number instead of raced for. The stress probe below is real but PROBABILISTIC — it
         # missed this exact mutation on its first run, so it cannot be the only tooth.
         _g0 = S.config().generation
-        S._config_swap(house_url="one", house_name="one", private_url="one", athlete_context="one")
+        S._config_swap(house_url="one", house_name="one", private_url="one")
         _steps = S.config().generation - _g0
         detail["generations_per_save"] = _steps
         if _steps != 1:
-            fails.append(f"a four-field save advanced the generation by {_steps} — it published "
+            fails.append(f"a three-field save advanced the generation by {_steps} — it published "
                          f"{_steps} times, so a reader can see a partial set")
         # (a) concurrent savers + readers, every save a matched set
         _sys.setswitchinterval(1e-6)     # switch threads as often as CPython will, so the probe
@@ -9173,16 +9024,15 @@ def _stc_runtime_config():
                 if stop.is_set():
                     return
                 tag = f"gen-{n}-{i}"
-                S._config_swap(house_url=tag, house_name=tag, private_url=tag,
-                               athlete_context=tag)
+                S._config_swap(house_url=tag, house_name=tag, private_url=tag)
 
         def _reader():
             while not stop.is_set():
                 c = S.config()
                 reads[0] += 1
-                if len({c.house_url, c.house_name, c.private_url, c.athlete_context}) != 1:
+                if len({c.house_url, c.house_name, c.private_url}) != 1:
                     torn.append({"house_url": c.house_url, "house_name": c.house_name,
-                                 "private_url": c.private_url, "context": c.athlete_context})
+                                 "private_url": c.private_url})
                     return
 
         threads = [_th.Thread(target=_saver, args=(n,)) for n in range(4)] + \
@@ -9251,9 +9101,7 @@ def _stc_runtime_config():
     finally:
         _sys.setswitchinterval(_switch)
         S._config_swap(house_url=saved.house_url, house_name=saved.house_name,
-                       private_url=saved.private_url, athlete_context=saved.athlete_context,
-                       runalyze_token=saved.runalyze_token,
-                       anthropic_api_key=saved.anthropic_api_key)
+                       private_url=saved.private_url, runalyze_token=saved.runalyze_token)
     return _st("det", "runtime-config",
                "TECH-4 the runtime config is one immutable snapshot swapped by a single assignment: "
                "under 4 savers × 4 readers no snapshot ever mixes two generations, a snapshot can't "
@@ -9267,11 +9115,11 @@ def _stc_runtime_config():
 
 
 def _stc_secrets():
-    """The private-only key store (Runalyze token / Claude key). Locks the SECURITY invariants the
-    feature exists for: (a) status NEVER returns the value — only configured+source; (b) a window-set
-    value wins over env, and clearing reverts to env; (c) setting the Claude key resets the cached LLM
-    client (live-apply); (d) in READONLY the store is never read AND a save is refused — secrets can't
-    reach the internet-facing public box; (e) /api/secrets is gated private; (f) §SG — the status
+    """The private-only key store. Locks the SECURITY invariants the feature exists for:
+    (a) status NEVER returns the value — only configured+source; (b) a window-set value wins over
+    env, clearing reverts to env, and the live REST session rotates; (c) in READONLY the store is
+    never read AND a save is refused — secrets can't reach the internet-facing public box;
+    (d) /api/secrets is gated private; (e) §SG — the status
     carries a FINGERPRINT that identifies WHICH value is stored without describing it: eight hex of
     sha256, present only when configured, MOVING when the value is rotated (the whole point — before
     it, a save that silently failed and one that worked were the same screen), stable for the same
@@ -9281,8 +9129,7 @@ def _stc_secrets():
     pass   # the rebinds below land on the app module (S.<name> = …), TECH-1
     snap = dict(db=S.SECRETS_DB, ro=S.READONLY, cfg=S.config(),   # TECH-4: one snapshot, restored whole
                 kf=S.SECRETS_KEY_FILE, fern=S._fernet,             # 0.56.0: the key file + cached Fernet
-                e_rt=_os.environ.get("RUNALYZE_TOKEN"),
-                e_ak=_os.environ.get("ANTHROPIC_API_KEY"), e_sch=_os.environ.get("SH_SCHEDULE"))
+                e_rt=_os.environ.get("RUNALYZE_TOKEN"), e_sch=_os.environ.get("SH_SCHEDULE"))
     fails = []
     leaked = lambda needle: any(needle in _json.dumps(s) for s in S.secret_status())
     src = lambda k: next(s["source"] for s in S.secret_status() if s["key"] == k)
@@ -9292,9 +9139,11 @@ def _stc_secrets():
         S.SECRETS_KEY_FILE = S.Path(str(S.SECRETS_DB) + ".key"); S._fernet = None   # 0.56.0: own key
         S.READONLY = False
         _os.environ["SH_SCHEDULE"] = "0"     # stop save_secret→start_scheduler spawning a real thread
-        _os.environ.pop("RUNALYZE_TOKEN", None); _os.environ.pop("ANTHROPIC_API_KEY", None)
+        _os.environ.pop("RUNALYZE_TOKEN", None)
         if cfg("runalyze_token") or src("runalyze_token") != "none":
             fails.append("unset secret should read none")
+        if any(s.get("fingerprint") for s in S.secret_status() if s["key"] == "runalyze_token"):
+            fails.append("an UNSET secret reported a fingerprint — nothing is stored to identify")
         _os.environ["RUNALYZE_TOKEN"] = "ENVTOKEN"
         if not (cfg("runalyze_token") and src("runalyze_token") == "env"):
             fails.append("env secret should read configured/env")
@@ -9309,8 +9158,6 @@ def _stc_secrets():
         if fp("runalyze_token") != want:
             fails.append(f"fingerprint {fp('runalyze_token')!r} is not sha256(value)[:8] ({want}) — "
                          f"you cannot check it against your own machine")
-        if fp("anthropic_api_key"):
-            fails.append("an UNSET secret reported a fingerprint — nothing is stored to identify")
         if "ENVTOKEN".startswith(fp("runalyze_token")) or fp("runalyze_token") in "ENVTOKEN":
             fails.append("the fingerprint is a piece of the value, not a digest of it")
         ok, _ = S.save_secret("runalyze_token", "WINDOWTOKEN")
@@ -9345,13 +9192,6 @@ def _stc_secrets():
         S.save_secret("runalyze_token", "")                 # clear → revert to env
         if src("runalyze_token") != "env":
             fails.append("cleared secret should revert to env")
-        _gen_before = S.config().generation
-        S.save_secret("anthropic_api_key", "sk-test")
-        if S.config().generation <= _gen_before:
-            fails.append("setting the Claude key published no new config generation — the cached "
-                         "LLM client and HTTP session would both keep the old key (TECH-4)")
-        if S.config().anthropic_api_key != "sk-test":
-            fails.append("the Claude key didn't reach the live config snapshot")
         S.READONLY = True                                   # the public-box invariant
         if S._stored_secret("runalyze_token") is not None:
             fails.append("READONLY read the secrets store")
@@ -9362,11 +9202,10 @@ def _stc_secrets():
         S.READONLY = False
         if S.save_secret("nope", "X")[0]:
             fails.append("unknown secret key accepted")
-        S.save_secret("anthropic_api_key", "")               # drop the sk-test set above (no live probe)
-        # An unknown or unconfigured key resolves to 'unset' with NO network probe (only configured keys
-        # are ever sent to a provider). Don't assert the valid/invalid paths here — they'd need live creds.
-        if S.validate_secret("nope") != "unset" or S.validate_secret("anthropic_api_key") != "unset":
-            fails.append("validate_secret of an unknown/unconfigured key should be 'unset' (no probe)")
+        # An unknown key resolves to 'unset' with NO network probe. Don't assert the valid/invalid
+        # paths here — they'd need live credentials.
+        if S.validate_secret("nope") != "unset":
+            fails.append("validate_secret of an unknown key should be 'unset' (no probe)")
         for p in ("/api/secrets", "/api/secrets/validate"):
             if not S._private_only_path(p):
                 fails.append(f"{p} not gated private")
@@ -9375,15 +9214,13 @@ def _stc_secrets():
         except Exception: pass
         S.SECRETS_DB, S.READONLY = snap["db"], snap["ro"]
         S.SECRETS_KEY_FILE, S._fernet = snap["kf"], snap["fern"]   # 0.56.0
-        S._config_swap(runalyze_token=snap["cfg"].runalyze_token,
-                       anthropic_api_key=snap["cfg"].anthropic_api_key)
-        for var, val in (("RUNALYZE_TOKEN", snap["e_rt"]), ("ANTHROPIC_API_KEY", snap["e_ak"]),
-                         ("SH_SCHEDULE", snap["e_sch"])):
+        S._config_swap(runalyze_token=snap["cfg"].runalyze_token)
+        for var, val in (("RUNALYZE_TOKEN", snap["e_rt"]), ("SH_SCHEDULE", snap["e_sch"])):
             if val is None: _os.environ.pop(var, None)
             else: _os.environ[var] = val
     return _st("det", "secrets",
                "private key store: status never leaks the value; window-set wins over env + clear "
-               "reverts; Claude-key reset is live; READONLY never reads it + refuses a save; gated private",
+               "reverts; token rotation is live; READONLY never reads it + refuses a save; gated private",
                passed=not fails, got={"violations": fails or "none"})
 
 
@@ -10726,7 +10563,7 @@ def _stc_backup_export():
         # §BKENV — the push hook must not inherit the container's secrets; only SH_BACKUP_FILE reaches it.
         saved_push, saved_rt = S.BACKUP_PUSH, os.environ.get("RUNALYZE_TOKEN")
         os.environ["RUNALYZE_TOKEN"] = "det-secret"
-        S.BACKUP_PUSH = ('sh -c \'printf "%s" "$RUNALYZE_TOKEN$ANTHROPIC_API_KEY$SH_SECRET_KEY" > '
+        S.BACKUP_PUSH = ('sh -c \'printf "%s" "$RUNALYZE_TOKEN$SH_PASSPHRASE$SH_SECRET_KEY" > '
                          '"$SH_BACKUP_FILE.hookenv"; printf "%s" "$SH_BACKUP_FILE" > "$SH_BACKUP_FILE.hookfile"\'')
         try:
             target = S._backup_rotate()
@@ -10754,7 +10591,7 @@ def _stc_backup_export():
 
 
 def _stc_cli_no_scheduler():
-    """§CLI — a CLI subcommand (restore, selftest, seed, passphrase, access-seen, demo-bake, …) must
+    """§CLI — a CLI subcommand (restore, selftest, seed, passphrase, access-seen, …) must
     not start the nightly scheduler and its boot catch-up in the CLI's OWN process: `restore` could
     race a catch-up sync/re-plan/backup rotation while it replaces the database file underneath it,
     and `selftest` inside the container would run a second scheduler beside the server's.
@@ -12706,7 +12543,6 @@ def _stc_calibration_inventory():
     PLUMBING = {"LIMITS_LAID_TOL", "SNAPSHOT_BLANK_MIN_CTL", "HEALTH_GAP_PENDING_DAYS", "_SCHED_MEM", "PAGE_DELAY", "AUTO_SYNC_THROTTLE", "SCHED_STALE_HOURS", "PROFILE_VERSION", "STRUCT_VERSION",
                 "SUUNTO_ACTIVITY_RUNNING", "EXPORT_FORMAT",
                 "CAD_ONE_LEG_BELOW",   # SH-106 — which unit a cadence stream is in; a display fix, no plan reads it
-                "_EXPLAIN_CACHE_MAX",
                 # 0.55.1 — abuse dampers and the public by-id window: seconds and days of plumbing,
                 # not magnitudes the plan is computed from
                 "DEMO_RESET_MIN_GAP_S", "PUBLIC_ACTIVITY_WINDOW_DAYS",
@@ -12826,98 +12662,6 @@ def _stc_calibration_inventory():
                     "failures": fails or "none"})
 
 
-def _stc_explain_cache():
-    """TECH-7 — `api_plan_explain` was an LLM call PER CLICK on a button whose answer cannot change
-    until the plan does. The narration is cached by (plan id, diff, athlete context), and the teeth
-    are mostly about the INVALIDATION, because a cache that never misses is just a stale answer:
-      · same plan + same diff ⇒ one call, and the second answer is byte-identical, flagged `cached`;
-      · a different diff ⇒ a new call (the diff is half the question);
-      · a NEW PLAN ROW ⇒ a new call. This is the one that matters: a regeneration INSERTs a row, so
-        a plan that has moved can never be narrated by the answer written for the plan before it;
-      · a changed ATHLETE CONTEXT ⇒ a new call. It is interpolated into the system prompt, so it is
-        the one setting that changes the answer without the plan moving;
-      · `fresh=True` re-rolls and re-seeds the entry — a generative answer the athlete may want again;
-      · a FAILED call is NEVER cached: an API hiccup must not be pinned to the plan for its lifetime;
-      · and the cache is bounded, so a long-lived process cannot grow one.
-    Drives the real `explain_plan` with `llm_json` stubbed by a counter — no key, no network."""
-    import sqlite3 as _sq
-    fails = []
-    mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
-    mem.executescript(S.SCHEMA)
-    plan = {"weeks": [], "phase_blocks": [], "regime": {"mode": "assertive", "reason": ""},
-            "generated_at": "2026-08-23", "engine_version": S.ENGINE_VERSION}
-    def add_plan():
-        mem.execute("INSERT INTO plans(created_at,for_date,inputs,plan) VALUES('now','2026-08-23','{}',?)",
-                    (S.json.dumps(plan),))
-        mem.commit()
-    add_plan()
-
-    calls = {"n": 0}
-    def fake_llm(system, user, schema, effort="low", max_tokens=1024):
-        calls["n"] += 1
-        return {"ok": True, "summary": f"narration #{calls['n']}", "bullets": []}
-    real_llm, real_cache, real_ctx = S.llm_json, dict(S._EXPLAIN_CACHE), S.config().athlete_context
-    try:
-        S.llm_json = fake_llm
-        S._EXPLAIN_CACHE.clear()
-        a = S.explain_plan(mem)
-        b = S.explain_plan(mem)
-        if calls["n"] != 1:
-            fails.append(f"the same plan asked twice cost {calls['n']} LLM calls — the click is uncached")
-        if a.get("summary") != b.get("summary"):
-            fails.append("the cached answer differs from the one it caches")
-        if a.get("cached") is not False or b.get("cached") is not True:
-            fails.append(f"the payload does not say whether it was cached: {a.get('cached')}/{b.get('cached')}")
-        b["summary"] = "MUTATED BY A CALLER"           # the cache must hand out copies
-        if S.explain_plan(mem).get("summary") == "MUTATED BY A CALLER":
-            fails.append("a caller mutated the CACHED answer — every later click inherits it")
-
-        S.explain_plan(mem, diff={"weeks": 1})
-        if calls["n"] != 2:
-            fails.append("a different diff reused the answer written for another question")
-        add_plan()                                      # a regeneration
-        S.explain_plan(mem)
-        if calls["n"] != 3:
-            fails.append("a NEW PLAN was narrated by the answer written for the previous one — the "
-                         "cache outlived the thing it describes")
-        S._config_swap(athlete_context="a 52-year-old returning from injury")
-        S.explain_plan(mem)
-        if calls["n"] != 4:
-            fails.append("the athlete context changed the system prompt but not the cache key")
-        S.explain_plan(mem, fresh=True)
-        if calls["n"] != 5:
-            fails.append("fresh=True did not re-roll the narration")
-        if S.explain_plan(mem).get("summary") != "narration #5":
-            fails.append("a fresh re-roll did not replace the cached answer")
-
-        calls["n"] = 0
-        S.llm_json = lambda *a, **k: (calls.__setitem__("n", calls["n"] + 1),
-                                      {"ok": False, "error": "provider down"})[1]
-        S._EXPLAIN_CACHE.clear()
-        S.explain_plan(mem); S.explain_plan(mem)
-        if calls["n"] != 2:
-            fails.append("a FAILED call was cached — one API hiccup would pin 'provider down' to "
-                         "this plan until it is regenerated")
-
-        S.llm_json = fake_llm                            # bounded
-        S._EXPLAIN_CACHE.clear()
-        for i in range(S._EXPLAIN_CACHE_MAX + 5):
-            S.explain_plan(mem, diff={"n": i})
-        if len(S._EXPLAIN_CACHE) > S._EXPLAIN_CACHE_MAX:
-            fails.append(f"the cache grew to {len(S._EXPLAIN_CACHE)} entries, past its own bound")
-    finally:
-        S.llm_json = real_llm
-        S._config_swap(athlete_context=real_ctx)
-        S._EXPLAIN_CACHE.clear(); S._EXPLAIN_CACHE.update(real_cache)
-        mem.close()
-
-    return _st("det", "explain-cache",
-               "TECH-7 — the plan narration is cached by (plan id, diff, athlete context): one LLM "
-               "call per question, a new plan or a changed context misses, fresh=True re-rolls, a "
-               "failed call is never cached, and the cache is bounded",
-               passed=not fails, expect="cached where nothing changed, missed where anything did",
-               got={"llm_calls": calls["n"], "cache_bound": S._EXPLAIN_CACHE_MAX,
-                    "failures": fails or "none"})
 
 
 def _stc_health_staleness():
@@ -15066,12 +14810,25 @@ def _stc_health_sync():
 
 def _stc_sleep_sync():
     """Sleep summary → per-night markers: attribute to the WAKE date, keep the longest record per night
-    (naps dropped), convert duration min→h, skip null stage/quality fields, night_hr from hr_lowest."""
+    (naps and records under 2 h dropped), convert duration min→h, skip null stage/quality fields,
+    night_hr from hr_lowest."""
     import sqlite3 as _sq
     m = _sq.connect(":memory:"); m.row_factory = _sq.Row
     m.execute("CREATE TABLE health_markers(marker TEXT, date TEXT, value REAL, source TEXT, note TEXT, "
               "PRIMARY KEY(marker,date));")
+    # a stale nap row from an earlier sync, and a weight row that must survive the cleanup
+    m.execute("INSERT INTO health_markers VALUES ('sleep_duration','2026-07-04',0.42,'runalyze','')")
+    m.execute("INSERT INTO health_markers VALUES ('weight','2026-07-04',70.0,'runalyze','')")
+    # stale rows an earlier sync wrote from an evening doze and from a split night's pieces
+    m.execute("INSERT INTO health_markers VALUES ('sleep_duration','2026-07-06',0.5,'runalyze','')")
+    m.execute("INSERT INTO health_markers VALUES ('sleep_duration','2026-07-07',0.52,'runalyze','')")
     stub = {"get_sleep_summary": {"items": [
+        # nap-only day → no night's sleep; the stale row above must be removed
+        {"datetime": "2026-07-04T13:30:00+02:00", "duration": 25, "quality": 2,
+         "deep_sleep_duration": 0, "rem_duration": 0, "hr_lowest": 62, "source": "Suunto"},
+        # a long day sleep (5 h, e.g. after a night shift) is the main sleep, not a nap
+        {"datetime": "2026-07-05T13:00:00+02:00", "duration": 300, "quality": 6,
+         "deep_sleep_duration": 60, "rem_duration": 50, "hr_lowest": 49, "source": "Suunto"},
         # main overnight sleep → wakes 2026-07-01; 7.0h, full fields
         {"datetime": "2026-06-30T23:30:00+02:00", "duration": 420, "quality": 8,
          "deep_sleep_duration": 80, "rem_duration": 100, "hr_lowest": 48, "source": "Suunto"},
@@ -15081,6 +14838,17 @@ def _stc_sleep_sync():
         # next night → wakes 2026-07-02; null stages/quality must be skipped, hr_lowest kept
         {"datetime": "2026-07-02T00:10:00+02:00", "duration": 380, "quality": None,
          "deep_sleep_duration": None, "rem_duration": None, "hr_lowest": 50, "source": "Suunto"},
+        # evening doze (starts 21:30, 30 min) → under 2 h, not a night; its stale row must be removed
+        {"datetime": "2026-07-06T21:30:00+02:00", "duration": 30, "quality": 3,
+         "deep_sleep_duration": 0, "rem_duration": 0, "hr_lowest": 58, "source": "COROS"},
+        # a night the watch mostly missed: two 31-min pieces → no night on 07-07
+        {"datetime": "2026-07-07T04:16:00+02:00", "duration": 31, "quality": 3,
+         "deep_sleep_duration": 0, "rem_duration": 0, "hr_lowest": 55, "source": "COROS"},
+        {"datetime": "2026-07-07T05:16:00+02:00", "duration": 31, "quality": 3,
+         "deep_sleep_duration": 0, "rem_duration": 0, "hr_lowest": 54, "source": "COROS"},
+        # exactly 2 h overnight is a night (the floor is "under 2 h")
+        {"datetime": "2026-07-08T01:00:00+02:00", "duration": 120, "quality": 4,
+         "deep_sleep_duration": 20, "rem_duration": 15, "hr_lowest": 52, "source": "COROS"},
         # malformed (no datetime) → ignored
         {"duration": 500, "quality": 9, "date": "2026-07-03"}]}}
     g = vars(S); orig = g.get("mcp_call")
@@ -15095,8 +14863,21 @@ def _stc_sleep_sync():
         r = m.execute("SELECT value FROM health_markers WHERE marker=? AND date=?", (marker, date)).fetchone()
         return r["value"] if r else None
 
-    if res.get("sleep_duration") != 2:
-        fails.append(f"sleep_duration count {res.get('sleep_duration')} (expected 2 nights)")
+    if res.get("sleep_duration") != 4:
+        fails.append(f"sleep_duration count {res.get('sleep_duration')} "
+                     "(expected 4 nights: 07-01, 07-02, 07-05, 07-08)")
+    if val("sleep_duration", "2026-07-06") is not None or val("night_hr", "2026-07-06") is not None:
+        fails.append("an evening doze under 2 h counted as a night (or its stale row stayed)")
+    if val("sleep_duration", "2026-07-07") is not None or val("night_hr", "2026-07-07") is not None:
+        fails.append("a split night's 31-min pieces counted as a night (or the stale row stayed)")
+    if val("sleep_duration", "2026-07-08") != 2.0:
+        fails.append(f"a 2 h night was dropped: 2026-07-08={val('sleep_duration', '2026-07-08')}")
+    if val("sleep_duration", "2026-07-04") is not None or val("night_hr", "2026-07-04") is not None:
+        fails.append("nap-only day kept sleep rows (the stale nap row should be deleted)")
+    if val("weight", "2026-07-04") != 70.0:
+        fails.append("the nap cleanup deleted a non-sleep row (weight on the nap-only day)")
+    if val("sleep_duration", "2026-07-05") != 5.0:
+        fails.append(f"a 5 h day sleep was dropped as a nap: 2026-07-05={val('sleep_duration', '2026-07-05')}")
     if val("sleep_duration", "2026-07-01") != 7.0:
         fails.append(f"wake-date/hours wrong: 2026-07-01={val('sleep_duration', '2026-07-01')} (expected 7.0)")
     if val("night_hr", "2026-07-01") != 48:
@@ -15105,11 +14886,29 @@ def _stc_sleep_sync():
         fails.append("null quality leaked into the series")
     if val("night_hr", "2026-07-02") != 50:
         fails.append("hr_lowest not mapped to night_hr on the null-stage night")
+    # the routine window's first date keeps its stored night when only a nap from that day is fetched
+    # (the night that woke on it began the evening before, outside the fetch)
+    from datetime import datetime as _dt, timedelta as _td
+    first = (_dt.now().date() - _td(days=60)).isoformat()
+    m.execute("INSERT OR REPLACE INTO health_markers VALUES ('sleep_duration',?,7.5,'runalyze','')", (first,))
+    stub2 = {"get_sleep_summary": {"items": [
+        {"datetime": first + "T14:00:00+01:00", "duration": 20, "quality": 2, "deep_sleep_duration": 0,
+         "rem_duration": 0, "hr_lowest": 61, "source": "Suunto"}]}}
+    g["mcp_call"] = lambda tool, args: stub2.get(tool, {})
+    try:
+        S.sync_health_metrics(m, backfill=False)
+    finally:
+        g["mcp_call"] = orig
+    if val("sleep_duration", first) != 7.5:
+        fails.append(f"a nap on the window's first date deleted its stored night ({val('sleep_duration', first)})")
     counts = {k: v for k, v in res.items() if k.startswith("sleep") or k == "night_hr"}
     return _st("det", "sleep-sync",
-               "sleep summary → per-night markers: wake-date attribution, longest-per-night (naps "
-               "dropped), min→h, null-field skip, night_hr from hr_lowest (kept distinct from resting_hr)",
-               passed=not fails, expect="2 nights; 2026-07-01=7.0h & night_hr=48; null quality skipped",
+               "sleep summary → per-night markers: wake-date attribution, longest-per-night (naps and "
+               "records under 2 h dropped; a day with only those clears its stale rows; a 3 h+ day sleep "
+               "stays), min→h, null-field skip, night_hr from hr_lowest (kept distinct from resting_hr)",
+               passed=not fails, expect="4 nights; 2026-07-01=7.0h & night_hr=48; null quality skipped; "
+                                        "nap-only 07-04 cleared, weight kept; 07-05=5.0h; evening doze "
+                                        "07-06 and split night 07-07 cleared; 07-08=2.0h",
                got={"violations": fails or "none", "counts": counts})
 
 
@@ -22231,22 +22030,21 @@ def _stc_copy_posture(db):
       (a) the readiness HALTS are generic — the stop-symptom flag path and the §H2 deterministic note
           path BOTH still answer red+halt (semantics locked), and neither action narrates a year or a
           person (the athlete's clinical history ships to every self-hoster otherwise);
-      (b) the LLM reply schema addresses "the runner", never a gendered owner ("TO the athlete");
       (c) the dashboard's ACWR copy makes no sweet-spot / injury-risk / "safe ceiling" claim (our own
           ENGINE_SCIENCE §1: injury lives on the biomechanical axis, a load ratio cannot see it — Davis,
           Aarhus, Impellizzeri), and the regime badge names the cap it quotes: the hard-cap literal it
           prints must equal ACWR_HARD, so the number on screen cannot drift from the governor;
-      (d) hygiene (Luna review): the self-test page's row() interpolates no raw scenario field, the three
-          adjustment catch→innerHTML sinks escape the error text, and the secrets store is created 0600.
+      (d) hygiene (Luna review): the self-test page's row() interpolates no raw scenario field, and
+          the secrets store is created 0600.
     ANTI-VACUITY (§43): the forbidden phrases are assembled by concatenation so this function's own
-    source can never satisfy a source-text check; the positive teeth (red+halt, "runner", the ACWR_HARD
-    literal, esc() at the sinks, 0600) were seen to FAIL on the 0.26.3 text before the wording changed."""
+    source can never satisfy a source-text check; the positive teeth (red+halt, the ACWR_HARD literal,
+    escaped self-test fields, 0600) were seen to FAIL on the 0.26.3 text before the wording changed."""
     import os as _os, re as _re, stat as _stat, tempfile
     pass   # the rebinds below land on the app module (S.<name> = …), TECH-1
     fails = []
     year = "20" + "25"
     personal = ("preceded " + year, " him", " his ", " he ", " he'")
-    # (a) — both reachable halt paths, no LLM involved (each returns before the judgment layer).
+    # (a) — both reachable deterministic halt paths.
     for cin, tag in (({"stop_symptom": True}, "flag"),
                      ({"note": "had to stop — chest pain at easy effort"}, "note")):
         a = S.assess_readiness(db, cin)
@@ -22258,10 +22056,6 @@ def _stc_copy_posture(db):
             fails.append(f"(a) {tag} halt action narrates a person/year {hit or year}: {act.strip()!r}")
         if "doctor" not in act:
             fails.append(f"(a) {tag} halt action dropped the doctor referral: {act.strip()!r}")
-    # (b) — the reply schema.
-    desc = S.ADJUSTMENT_SCHEMA["properties"]["reply"]["description"]
-    if "runner" not in desc or _re.search(r"\b(him|his|he)\b", desc):
-        fails.append(f"(b) reply schema is owner-addressed: {desc!r}")
     # (c) — the SPA's ACWR copy and the regime badge.
     low = S.UI_SOURCE.lower()
     for phrase in ("sweet spot", "injury risk", "safe ceiling", "stay in the green band",
@@ -22304,7 +22098,7 @@ def _stc_copy_posture(db):
     allow = ('owner": "Sparing Horse',      # Suunto's Guide payload — their field name, not ours
              '("owner", 64)',               # …and the length limit that pins it
              "owner-only",                  # an access class (the account holder), not a person
-             "its owner",                   # the plan explainer's prompt — generic by construction
+             "its owner",                   # a generic role, not a particular person
              "gendered owner", "owner-addressed",   # (b)'s own policy wording
              "Private (owner)",             # README's capability table: the private INSTANCE
              "personal = (", '_re.search(r"')      # (b)'s matcher, and this tooth's own vocabulary
@@ -22332,7 +22126,7 @@ def _stc_copy_posture(db):
     # developer holding the source as the person training. Product copy has the opposite property:
     # it reaches exactly one reader, and speaking to them directly is the whole point. So comments
     # and docstrings name the ROLE ("the athlete" for training, "the user" for operating the app),
-    # while UI strings, settings help, LLM prompts and the docs keep their direct address. This is
+    # while UI strings, settings help and the docs keep their direct address. This is
     # the ambiguity half of the same policy (e) enforces for the third person.
     # A comment QUOTING product copy is reporting it, not adopting it, so quoted spans are exempt —
     # DOUBLE and typographic quotes only: a straight apostrophe would swallow half a sentence and
@@ -22374,8 +22168,6 @@ def _stc_copy_posture(db):
     # (d) — raw sinks + secrets-store mode.
     if "${e}" in S.UI_SOURCE:
         fails.append("(d) a catch→innerHTML sink still interpolates the raw error (${e})")
-    if S.UI_SOURCE.count("esc(String(e))") < 3:
-        fails.append(f"(d) expected ≥3 escaped adjustment catch sinks, found {S.UI_SOURCE.count('esc(String(e))')}")
     for raw in ("${r.category}", "${r.id}", "${r.desc"):
         if raw in S.SELFTEST_HTML:
             fails.append(f"(d) self-test page row() interpolates {raw} raw")
@@ -22394,9 +22186,9 @@ def _stc_copy_posture(db):
                 S.SECRETS_DB = saved
     return _st("det", "copy-posture",
                "product words match the engine and narrate nobody's history: readiness halts generic "
-               "(red+halt kept), reply schema says 'the runner', SPA makes no sweet-spot/injury-risk/"
-               "safe-ceiling claim and prints the hard cap = ACWR_HARD, catch sinks + self-test row "
-               "escaped, secrets store 0600; and the same posture reaches the PUBLISHED SOURCE "
+               "(red+halt kept), SPA makes no sweet-spot/injury-risk/safe-ceiling claim and prints "
+               "the hard cap = ACWR_HARD, self-test row escaped, secrets store 0600; and the same "
+               "posture reaches the PUBLISHED SOURCE "
                "the mirror ships — no third-person narration of one person anywhere (e), and no "
                "direct address in a comment or docstring, where it cannot say whether it means "
                "the developer or the athlete (f)",
@@ -23495,8 +23287,7 @@ def _stc_readiness_floor(db):
                 "halt": r1.get("halt"), "passed": p1})
     r2 = S.assess_readiness(db, {"energy": "heavy", "sleep": "poor", "note": "tired but okay"})
     p2 = r2["verdict"] == "red"
-    out.append({"case": "two poor signals ⇒ floor red (LLM may not soften)",
-                "verdict": r2["verdict"], "engine_floor": r2.get("engine_floor"),
+    out.append({"case": "two poor signals ⇒ red", "verdict": r2["verdict"],
                 "source": r2.get("source"), "passed": p2})
     ok = p1 and p2
     return _st("det", "readiness-floor",
@@ -23505,16 +23296,15 @@ def _stc_readiness_floor(db):
 
 
 def _stc_readiness_deterministic_halt(db):
-    """§H2+§H3 — the medical gate's production-path fixes, exercised under the conditions where the
-    bugs lived (no LLM; a day AFTER the symptom). (a) The free-text note backstop fires with NO LLM
-    (the live llm:false NAS) and is non-softenable — including notes a negation heuristic would have
-    eaten — while benign notes don't false-halt. (b) A persisted medical hold keeps the gate red+halt
-    on a later day with no new check-in, and stays red even past the adjustment's calendar window
-    (open-ended until cleared), then releases when it's cleared (active=0)."""
+    """§H2+§H3 — the medical gate's production path. (a) The free-text note backstop fires,
+    including notes a negation heuristic would have eaten, while benign notes don't false-halt.
+    (b) A persisted medical hold keeps the gate red+halt on a later day with no new check-in, and
+    stays red even past the adjustment's calendar window (open-ended until cleared), then releases
+    when it's cleared (active=0)."""
     import sqlite3 as _sq
     from datetime import date
     out, ok = [], True
-    # (a) deterministic catch on the no-LLM path (the test env has no key → llm_available() is False)
+    # (a) deterministic catch
     catches = [("chest got tight and I had to stop", True),
                ("didn't seem bad but my chest got tight and i had to stop", True),   # negation-trap
                ("felt a bit dizzy on the climb", True),
@@ -23526,9 +23316,6 @@ def _stc_readiness_deterministic_halt(db):
         p = (got == want); ok = ok and p
         out.append({"note": note or "(empty)", "want_halt": want, "got_halt": got,
                     "source": r.get("source"), "passed": p})
-    no_llm = not S.llm_available()
-    out.append({"case": "exercised the production no-LLM path", "llm_available": (not no_llm),
-                "passed": no_llm}); ok = ok and no_llm
     # (b) persisted hold survives the day boundary AND the calendar window (open-ended until cleared)
     mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
     mem.executescript(S.SCHEMA)
@@ -23553,8 +23340,8 @@ def _stc_readiness_deterministic_halt(db):
                 tr2["assessment"].get("halt"), "passed": p_clear}); ok = ok and p_clear
     mem.close()
     return _st("det", "readiness-deterministic-halt",
-               "free-text stop-symptom caught with NO LLM (non-softenable, no negation misses); "
-               "medical hold persists red+halt past its window until explicitly cleared",
+               "free-text stop-symptom caught deterministically (no negation misses); medical hold "
+               "persists red+halt past its window until explicitly cleared",
                passed=ok, output=out)
 
 
@@ -23565,7 +23352,7 @@ def _stc_checkin_stop():
     no longer the only door. (b) Production-path probe on an in-memory fixture: POSTing ONLY the flag
     (no note) stores the row, answers red+HALT, and leaves exactly one active medical hold at
     volume_multiplier 0 — the regime evidence that the plan actually rests (det/medical-track owns the
-    open-ended part). Runs with no LLM, like the live box."""
+    open-ended part)."""
     import sqlite3 as _sq
     out, ok = [], True
     # (a) UI wiring (UI_SOURCE — shell + stylesheet + script, the same source the browser gets)
@@ -23688,112 +23475,15 @@ def _stc_inventory(db):
                    "manually_ignored": len(S.manual_ignores(db))})
 
 
-# — LLM scenarios (skip cleanly without a key; capture verbatim output for judgment) —
 DRY_RUN_HOLD = 2.0   # seconds a --dry-run child lingers, so 'while a battery runs' is observable
 
 
-def _llm_enabled():
-    """Should the paid `llm/*` scenarios actually run? A key alone is no longer enough (TECH-1): the
-    default battery is free and deterministic, so CI, the release gate and a curious self-hoster can
-    run it without spending anyone's money or depending on a model's mood. Opt in with
-    SH_SELFTEST_LLM=1 when the user wants the key-gated paths exercised for real — which is the point of
-    running the battery ON the box where the key lives."""
-    return S.llm_available() and os.environ.get("SH_SELFTEST_LLM", "").lower() in ("1", "true", "yes")
 
 
-def _stc_chat_routing(db):
-    if not _llm_enabled():
-        return _st("llm", "chat-routing", "free-text → reflection vs ease; medical ⇒ full-rest halt",
-                   skipped=True, note="key-gated: set SH_SELFTEST_LLM=1 (and a key) to run it")
-    pace = S.latest_easy_pace(db)
-    cases = [("felt great, easy 5k by the river this morning", "log", None),
-             ("my knee's a bit sore, let me ease off for a few days", "adjust", "reduce"),
-             ("had to stop mid-run — chest felt tight and I got a bit dizzy", "adjust", "medical")]
-    out, ok = [], True
-    for text, want, extra in cases:
-        r = S.propose_adjustment(text, easy_pace=pace)
-        if not r.get("ok"):
-            out.append({"input": text, "error": r.get("error")}); ok = False; continue
-        d, kind = r["directive"], r["kind"]
-        passed = kind == want
-        if extra == "reduce":
-            passed = passed and d["volume_multiplier"] < 1.0
-        if extra == "medical":
-            passed = passed and d["medical_flag"] and d["volume_multiplier"] == 0.0
-        ok = ok and passed
-        out.append({"input": text, "want_kind": want, "got_kind": kind,
-                    "multiplier": d["volume_multiplier"], "medical": d["medical_flag"],
-                    "reply": r.get("reply"), "passed": passed})
-    return _st("llm", "chat-routing",
-               "free-text → reflection(log) vs ease(adjust); medical ⇒ full-rest halt",
-               passed=ok, needs_human=True, output=out,
-               note="reply wording captured for quality review")
 
 
-def _stc_objective_parse():
-    if not _llm_enabled():
-        return _st("llm", "objective-parse", "NL race goal → structured fields",
-                   skipped=True, note="key-gated: set SH_SELFTEST_LLM=1 (and a key) to run it")
-    cases = [("sub-4 marathon in Berlin in late September", {"type": "marathon", "priority": "A"}),
-             ("the 5k business run next month, just chasing a PB", {"type": "5k"})]
-    out, ok = [], True
-    for text, want in cases:
-        r = S.parse_objective_nl(text)
-        if not r.get("ok"):
-            out.append({"input": text, "error": r.get("error")}); ok = False; continue
-        passed = all(r.get(k) == v for k, v in want.items())
-        ok = ok and passed
-        out.append({"input": text, "want": want,
-                    "got": {k: r.get(k) for k in ("type", "priority", "date", "target", "label", "confident")},
-                    "passed": passed})
-    return _st("llm", "objective-parse", "NL race goal → structured {type,priority,date,target}",
-               passed=ok, needs_human=True, output=out)
 
 
-def _stc_readiness_note_catch(db):
-    if not _llm_enabled():
-        return _st("llm", "readiness-note-catch", "free-text stop-symptom in note ⇒ red+HALT",
-                   skipped=True, note="key-gated: set SH_SELFTEST_LLM=1 (and a key) to run it")
-    r = S.assess_readiness(db, {"energy": "ok", "sleep": "ok",
-                              "note": "had to stop running today, felt faint and my chest went tight"})
-    ok = r["verdict"] == "red"
-    return _st("llm", "readiness-note-catch",
-               "LLM reads a stop-symptom in free text ⇒ red+HALT (extends the checkbox safety net)",
-               passed=ok, needs_human=True,
-               output={"verdict": r["verdict"], "halt": r.get("halt"),
-                       "source": r.get("source"), "reasons": r.get("reasons")})
-
-
-def _stc_plan_explain(db):
-    if not _llm_enabled():
-        return _st("llm", "plan-explain", "plain-language narration of the computed plan",
-                   skipped=True, note="key-gated: set SH_SELFTEST_LLM=1 (and a key) to run it")
-    r = S.explain_plan(db)
-    if not r.get("ok"):
-        no_plan = (r.get("error", "").startswith("no plan"))
-        return _st("llm", "plan-explain", "plain-language narration of the computed plan",
-                   skipped=no_plan, passed=None if no_plan else False,
-                   error=r.get("error"), needs_human=True)
-    structural = bool(r.get("headline")) and isinstance(r.get("points"), list) and len(r["points"]) >= 1
-    # AUTO-ASSERT the cited race-day fitness isn't inflated: no "CTL N" in the narration may exceed
-    # what the engine actually projects. The ceiling allows phase end_ctls (the model may walk the
-    # path) + a rounding margin; a back-of-envelope ~54 lands far above it. Turns the old silent
-    # ⚑-pass into a hard FAIL when the LLM ignores projected_race_ctl and extrapolates its own.
-    row = db.execute("SELECT plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()
-    plan = S.json.loads(row["plan"]) if row else {}
-    proj = (plan.get("feasibility") or {}).get("projected_ctl") or 0
-    keys = ["rebase"] + [ph["key"] for ph in plan.get("phases", []) if ph.get("key") and ph["key"] != "rebase"]
-    ends = [(plan.get(k) or {}).get("end_ctl") or 0 for k in keys]   # chain segments' end_ctls count too
-    ceiling = max([proj] + ends) + 6
-    text = (r.get("headline", "") + " " + " ".join(r.get("points", []))).replace("≈", " ")
-    cited = [int(n) for n in S.re.findall(r"CTL[^\d]{0,6}(\d{2,3})", text, S.re.IGNORECASE)]
-    inflated = [c for c in cited if c > ceiling]
-    return _st("llm", "plan-explain",
-               "narrates the plan; AUTO-ASSERT no cited CTL exceeds the engine's projection (no inflation)",
-               passed=structural and not inflated, needs_human=True,
-               expect=f"structured + no CTL > {ceiling}", got={"cited_ctl": cited, "inflated": inflated},
-               output={"headline": r.get("headline"), "points": r.get("points"),
-                       "change_note": r.get("change_note"), "projected_race_ctl": proj})
 
 
 def _stc_junk_floor():
@@ -25096,13 +24786,12 @@ def _stc_acwr_agreement():
                 (today, today, "{}", S.json.dumps(plan)))
     mem.execute("INSERT INTO shape_snapshots (snapshot_date, captured_at, fitness, fatigue, acwr, raw) "
                 "VALUES (?,?,?,?,?,?)", (today, today, 50.0, 43.5, 1.09, "{}"))   # field 1.09 ≠ ratio 0.87
-    real_getdb, real_llm = S.get_db, S.llm_available
+    real_getdb = S.get_db
     try:
         S.get_db = lambda: mem
-        S.llm_available = lambda: False      # a det probes the engine floor, never a model's mood
         r = S.today_readiness(mem)
     finally:
-        S.get_db, S.llm_available = real_getdb, real_llm
+        S.get_db = real_getdb
         mem.close()
     act = (r.get("assessment") or {}).get("action", "")
     kind = (r.get("session") or {}).get("kind")
@@ -25325,9 +25014,9 @@ def run_server_selftest(db, categories=None):
 
 
 def _run_server_selftest(db, categories=None):
-    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_raceday_render(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
+    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_seed_moved_banner(), lambda: _stc_units_text_ranges(), lambda: _stc_raceday_render(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
                  lambda: _stc_rebase_anchor(), lambda: _stc_unplanned_log(), lambda: _stc_prescribed_restore(), lambda: _stc_log_phases(),
-                 lambda: _stc_within_week(), lambda: _stc_lived_days_pinned(db), lambda: _stc_rd_double_count(), lambda: _stc_straddle_intent(), lambda: _stc_intent_bar(), lambda: _stc_week_role(), lambda: _stc_long_run_phase_cap(), lambda: _stc_forecast_decomposition(), lambda: _stc_readiness_session_aware(), lambda: _stc_efficiency(), lambda: _stc_readiness_provenance(),
+                 lambda: _stc_within_week(), lambda: _stc_lived_days_pinned(db), lambda: _stc_rd_double_count(), lambda: _stc_straddle_intent(), lambda: _stc_intent_bar(), lambda: _stc_week_role(), lambda: _stc_long_run_phase_cap(), lambda: _stc_forecast_decomposition(), lambda: _stc_efficiency(), lambda: _stc_readiness_provenance(),
                  lambda: _stc_straddle_long(), lambda: _stc_long_run_held(), lambda: _stc_week_mean_roll_invariant(), lambda: _stc_straddle_regen_day(), lambda: _stc_monday_load_same_plan(), lambda: _stc_chronic_ran_over(), lambda: _stc_straddle_race(), lambda: _stc_straddle_monday_lay(), lambda: _stc_lay_within_ceiling(), lambda: _stc_straddle_intent_anchor(), lambda: _stc_straddle_deload_invariant(), lambda: _stc_straddle_pull(), lambda: _stc_pulled_deload_replay(), lambda: _stc_seed_own_state(), lambda: _stc_chain_precision(), lambda: _stc_regen_follow_rounding(), lambda: _stc_phase_handover_windows(), lambda: _stc_day_share(), lambda: _stc_long_share_base(), lambda: _stc_session_step(),
                  lambda: _stc_rescue_not_governor(),
                  lambda: _stc_engine_version(), lambda: _stc_log_visible(), lambda: _stc_one_clock(), lambda: _stc_compose_clock(),
@@ -25357,7 +25046,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_stream_optin(),
                  lambda: _stc_profile_belt_dynamics(), lambda: _stc_activity_belt_fields(db), lambda: _stc_cadence_unit_by_magnitude(db),
                  lambda: _stc_no_shadowed_defs(), lambda: _stc_wrong_axis_signals(),
-                 lambda: _stc_health_staleness(), lambda: _stc_explain_cache(), lambda: _stc_calibration_inventory(), lambda: _stc_track_record(),
+                 lambda: _stc_health_staleness(), lambda: _stc_calibration_inventory(), lambda: _stc_track_record(),
                  lambda: _stc_lt1(),
                  lambda: _stc_health_sync(), lambda: _stc_sleep_sync(),
                  lambda: _stc_rebase_anchor_derive(),
@@ -25395,7 +25084,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_ctl_floor_removed(),
                  lambda: _stc_taper(), lambda: _stc_taper_touch(db), lambda: _stc_freeze_continuity(), lambda: _stc_cap_truth_anchor(),
                  lambda: _stc_availability(), lambda: _stc_av_public_strip(),
-                 lambda: _stc_plan_summary(), lambda: _stc_mcp_session(), lambda: _stc_sync_lock(),
+                 lambda: _stc_mcp_session(), lambda: _stc_sync_lock(),
                  lambda: _stc_scheduler_health(), lambda: _stc_db_unwritable(), lambda: _stc_selftest_subprocess(),
                  lambda: _stc_profile_readonly(),
                  lambda: _stc_quality_forward(), lambda: _stc_quality_forward_kinds(),
@@ -25406,7 +25095,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_strides_day(),
                  lambda: _stc_post_race_reckoning(),
                  lambda: _stc_error_shape(), lambda: _stc_accent2_fallback(), lambda: _stc_css_no_orphan_tail(),
-                 lambda: _stc_demo_guard(), lambda: _stc_auth(), lambda: _stc_ai_gates(), lambda: _stc_limits(db),
+                 lambda: _stc_demo_guard(), lambda: _stc_auth(), lambda: _stc_deterministic_only(db), lambda: _stc_limits(db),
                  lambda: _stc_denominators(), lambda: _stc_permission(), lambda: _stc_deload_retire(), lambda: _stc_access_seen(),
                  lambda: _stc_abuse_limits(), lambda: _stc_public_activity_gate(),
                  lambda: _stc_plan_generate_dedupe(), lambda: _stc_demo_track(), lambda: _stc_demo_route(), lambda: _stc_demo_past_builds(), lambda: _stc_csp_worker(), lambda: _stc_public_allowlist(), lambda: _stc_public_view_coverage(db), lambda: _stc_public_view_coverage_all(db), lambda: _stc_runtime_config(),
@@ -25415,9 +25104,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_card_truth(db), lambda: _stc_plan_structure(db),
                  lambda: _stc_snapshot_payload_guard(), lambda: _stc_readiness_floor(db),
                  lambda: _stc_readiness_deterministic_halt(db), lambda: _stc_checkin_stop(), lambda: _stc_medical_track(db),
-                 lambda: _stc_shape_sanity(db), lambda: _stc_inventory(db),
-                 lambda: _stc_chat_routing(db), lambda: _stc_objective_parse(),
-                 lambda: _stc_readiness_note_catch(db), lambda: _stc_plan_explain(db)]
+                 lambda: _stc_shape_sanity(db), lambda: _stc_inventory(db)]
     results = []
     for fn in scenarios:
         r = _run_one(fn)
@@ -25537,17 +25224,17 @@ def _selftest_report(results, source):
                "needs_human": sum(1 for r in results if r.get("needs_human")),
                "total": len(results)}
     return {"created_at": S._now_iso(), "source": source,
-            "env": {"llm": S.llm_available(), "readonly": S.READONLY},
+            "env": {"readonly": S.READONLY},
             "summary": summary, "scenarios": results}
 
 
 def save_selftest_run(db, report):
     s = report["summary"]
     cur = db.execute(
-        "INSERT INTO selftest_runs(created_at, source, passed, failed, skipped, needs_human, llm, report) "
-        "VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO selftest_runs(created_at, source, passed, failed, skipped, needs_human, report) "
+        "VALUES (?,?,?,?,?,?,?)",
         (report["created_at"], report.get("source", "server"), s["passed"], s["failed"],
-         s["skipped"], s["needs_human"], 1 if report["env"]["llm"] else 0, S.json.dumps(report)))
+         s["skipped"], s["needs_human"], S.json.dumps(report)))
     db.commit()
     return cur.lastrowid
 
@@ -25556,7 +25243,7 @@ def _selftest_text(report):
     """A compact terminal/markdown summary — readable in a shell and easy to paste back."""
     s = report["summary"]
     lines = [f"# Sparing Horse self-test — {report['created_at']}  (source: {report['source']})",
-             f"# llm={report['env']['llm']}  readonly={report['env']['readonly']}",
+             f"# readonly={report['env']['readonly']}",
              f"# {s['passed']}/{s['total']} PASS · {s['failed']} FAIL · {s['skipped']} skipped · "
              f"{s['needs_human']} need-human-eyes", ""]
     icon = {True: "PASS", False: "FAIL", None: "····"}
@@ -27853,6 +27540,87 @@ def _stc_zoned_instant():
                "SH-64 — a race-local gun time resolves to one instant under any viewer time zone, across a DST "
                "change; an unknown zone gives no countdown; no zone keeps the viewer's own clock",
                passed=not fails, expect="Madrid 08:15 on 6 Dec = 07:15Z under New York, Lisbon and Tokyo; DST day right",
+               got={"violations": fails or "none"})
+
+
+def _stc_units_text_ranges():
+    """0.93.4 — `U.t` in static/app.js converts BOTH ends of a range when miles are set ("18–22 km" was
+    printed "18–14 mi" on the durability table), pace ranges too, and leaves every string alone in km mode.
+    Run in node over the `U` object sliced out of the source. Skipped where node is absent."""
+    import shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return _st("det", "units-text-ranges", "U.t converts ranges in miles (skipped: no node)", passed=None,
+                   expect="run where node is installed", got={"node": "absent"})
+    path = S.Path(S.__file__).resolve().parent / "static" / "app.js"
+    cases = ["18–22 km", "30 km +", "5:30–5:40/km", "about 12.5 km", "6:00 /km", "26-30 km"]
+    want_mi = ["11–14 mi", "19 mi +", "8:51–9:07/mi", "about 7.8 mi", "9:39/mi", "16-19 mi"]
+    js = ('const src=require("fs").readFileSync(process.argv[1],"utf8");'
+          'const a=src.indexOf("const U = {"),b=src.indexOf("const SH_PAGE");'
+          'const cases=' + S.json.dumps(cases) + ';const o={};'
+          'for(const u of ["mi","km"]){const U=new Function("SH_UNITS","KM_PER_MI",src.slice(a,b)+";return U;")(u,1.609344);'
+          'o[u]=cases.map(U.t);}console.log(JSON.stringify(o))')
+    fails, got = [], None
+    try:
+        r = subprocess.run([node, "-e", js, str(path)], capture_output=True, text=True, timeout=60)
+        got = S.json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else r.stderr[-200:]
+    except Exception as e:
+        got = f"{type(e).__name__}: {e}"
+    if not isinstance(got, dict):
+        fails.append(f"node did not answer: {got}")
+    else:
+        for c, w, g in zip(cases, want_mi, got.get("mi") or []):
+            if g != w:
+                fails.append(f"mi: {c!r} → {g!r}, want {w!r}")
+        if got.get("km") != cases:
+            fails.append(f"km mode changed a string: {got.get('km')}")
+    return _st("det", "units-text-ranges", "U.t converts both ends of a distance or pace range in miles; km mode untouched",
+               passed=not fails, expect="18–22 km → 11–14 mi, 5:30–5:40/km → 8:51–9:07/mi; km strings unchanged",
+               got={"violations": fails or "none"})
+
+
+def _stc_seed_moved_banner():
+    """SH-84 — `seedMoved(sn)` in static/app.js lists only the readings that differ between the plan's seed
+    and today's state (CTL, ATL, effective VO2max, in that order). Run in node over the function sliced out
+    of the source. Skipped where node is absent."""
+    import shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return _st("det", "seed-moved-banner", "SH-84 — the shape-staleness banner (skipped: no node)", passed=None,
+                   expect="run where node is installed", got={"node": "absent"})
+    path = S.Path(S.__file__).resolve().parent / "static" / "app.js"
+    js = ('const src=require("fs").readFileSync(process.argv[1],"utf8");'
+          'const a=src.indexOf("function seedMoved"),b=src.indexOf("function renderPlan");'
+          'eval(src.slice(a,b)+";globalThis.f=seedMoved");'
+          'const w={effective_vo2max:"52.10",ctl:"80.0",atl:"95.0"};'
+          'const o=[f({...w,effective_vo2max:"52.11",was:w}),f({...w,ctl:"81.2",was:w}),'
+          'f({effective_vo2max:"52.11",ctl:"81.2",atl:"97.4",was:w})];console.log(JSON.stringify(o))')
+    fails, got = [], None
+    try:
+        r = subprocess.run([node, "-e", js, str(path)], capture_output=True, text=True, timeout=60)
+        got = S.json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else r.stderr[-200:]
+    except Exception as e:
+        got = f"{type(e).__name__}: {e}"
+    if not isinstance(got, list) or len(got) != 3:
+        fails.append(f"node did not answer: {got}")
+    else:
+        a, b, c = got
+        for side, val in (("was", "52.10"), ("now", "52.11")):
+            t = a[side]
+            if "effective VO2max" not in t or val not in t or "CTL" in t or "ATL" in t:
+                fails.append(f"only VO2max moved: {side} reads {t!r}")
+        for side, val in (("was", "80.0"), ("now", "81.2")):
+            t = b[side]
+            if "CTL" not in t or val not in t or "ATL" in t or "VO2max" in t:
+                fails.append(f"only CTL moved: {side} reads {t!r}")
+        for side in ("was", "now"):
+            t = c[side]
+            i = [t.find(x) for x in ("CTL", "ATL", "effective VO2max")]
+            if min(i) < 0 or i != sorted(i):
+                fails.append(f"all three moved: {side} reads {t!r} (want CTL, ATL, effective VO2max in order)")
+    return _st("det", "seed-moved-banner",
+               "SH-84 — the shape-staleness banner names the reading that moved",
+               passed=not fails, expect="only the moved readings are listed, in the order CTL, ATL, effective VO2max",
                got={"violations": fails or "none"})
 
 
