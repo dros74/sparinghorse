@@ -260,6 +260,24 @@ syncs within a few days, the objective **lapses** instead. Settled races move to
 strip under the objectives card (private console only — results are personal), and the drift
 scorecard keeps reckoning the race for ~12 weeks. The plan itself never trains toward a past date.
 
+### The race-day plan
+
+Each race can carry a plan for the day itself: stages, fuel, notes, whatever you want in front of you at the start.
+It is text you write; it does not change the training plan, and saving it never re-plans.
+
+- **Write it.** In the race list, each upcoming race has a **Race-day plan** button (with a tick when the race
+  already has one). It opens an editor with Save, Cancel and Open page. The limit is 20,000 characters.
+- **Markup.** `#`, `##` and `###` headings, `-` or `*` lists, pipe tables (a `|---|` row marks the header row) and
+  `**bold**`. Nothing else is read: no links and no HTML. The text is escaped before any markup is applied.
+- **Confirm and undo.** Saving empty text over a plan asks for confirmation first. After a save that replaced or
+  cleared a plan, an **Undo** button puts the previous text back, until you reload the page.
+- **Read it.** The plan has its own page, `/race`, laid out for a phone: the race, its date, gun time and zone,
+  the days to go, the plan, and when it was last saved. `/race?id=<race id>` picks a race; without an id it shows
+  the first upcoming race that has a plan. The objective bar links to it when the race it shows has one, and the
+  Today page adds a "Race-day plan" line when the next race with a plan is 21 days away or less.
+- **After the race.** Only an upcoming race can be edited; the text stays readable afterwards. Through the API,
+  `POST /api/objectives/<id>/raceday` with `{"text": ...}` sets it, and null or blank text clears it.
+
 ### Target times
 
 Enter a target like `3:30` (marathon/half, `H:MM`) or `21:00` (5k/10k, `MM:SS`), or just `finish`. The
@@ -509,6 +527,9 @@ is compared from the same plan.
 - Once a race **passes**, the scorecard stops projecting and **reckons**: the fitness you arrived with
   vs. what the founding road promised, and your finish vs. your goal (DNF detected). This reckoning is
   **private-only** (your finish time is more than the public "shape + plan" line shows).
+  On a chain with several A races, a race you have just run stays on the card's race switch for 12 weeks,
+  its button marked "run". The card opens on it while its recovery lasts, then on the race ahead; a pick you
+  make on the switch or in the races strip is remembered.
 
 ### Track record
 *How the engine's own forecasts have scored.* The plan drift view above compares the **current** plan
@@ -921,6 +942,8 @@ shared DB is readable by the public container.** Sparing Horse is built around t
 - **Dampers on every box.** Request bodies are capped at 64 KB, writes and the backup/export downloads
   are rate-limited per address, and the demo reseeds at most once every ten seconds. These are
   limits, not authentication — the private console still needs your proxy in front of it.
+- **The race-day plan is private.** It is withheld from the public view; the public box redirects `/race` home and
+  refuses the write. The demo shows the page but does not save a plan, because the next visitor would see it.
 
 The decision line: *training shape + plan* can be public; *medical / location / HR detail* stays private.
 
@@ -1050,6 +1073,7 @@ API keys and tokens are **never** included in either file — they live in a sep
 | Symptom | Likely cause / fix |
 |---|---|
 | "No shape snapshot — Sync first" | You haven't synced yet. Hit **Sync now**, then **Backfill all**. |
+| A banner says Runalyze has sent no heart rate | Runalyze holds health data back until the account owner confirms its health-data consent on runalyze.com. Confirm it there, then **Sync now** and **Generate plan**. Meanwhile the app keeps the heart rate and TRIMP it already had, and activities that arrive without heart rate count as no load until Runalyze adds it. |
 | Plan is in *maintenance* mode | No objective set. Add an A-race under **Edit races** in the Plan section heading. |
 | Fitness looks inflated, a banner mentions a duplicate | A duplicate upload. Open the banner link and resolve it; the de-duplicated model already excludes it from CTL. |
 | CTL from the chart ≠ the shape snapshot by a point or two | Expected seam — local running reconstruction vs. Runalyze's all-sport snapshot. Not a bug. |

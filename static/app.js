@@ -196,6 +196,31 @@ async function loadShape(){
   // data-quality: flag likely-duplicate activities (inflate Runalyze's fitness/fatigue too)
   const dq=$("#dqbanner");
   let dqhtml="";
+  const hg=d.health_gap;   // §SH137 — private only: the key is absent on the public box
+  if(hg){
+    const sd=v=>v ? new Date(String(v).slice(0,10)+"T00:00:00").toLocaleDateString(undefined,{day:"numeric",month:"short"}) : "";
+    const pend=hg.pending||[], pn=pend.length;
+    const pd=pend.map(r=>sd(r.date)).join(", ");
+    const acts=n=>`${n} ${n===1?"activity":"activities"}`;
+    if(hg.open){
+      const kept=hg.runs_kept||0, since=sd(hg.since);
+      let lead;
+      if(kept){
+        lead=`Runalyze has sent no heart rate since ${since}. The app kept the heart rate and TRIMP it already had for ${acts(kept)}`+
+          (hg.shape_withheld?`, and did not store the fitness reading, which came back as zero`:"")+`.`;
+      }else if(hg.shape_withheld){
+        lead=`Runalyze's fitness reading has come back as zero since ${since}; the app did not store it.`;
+      }else{
+        lead=`Runalyze has sent no heart rate since ${since}.`;
+      }
+      dqhtml+=`<div class="dqwarn">⚠ ${lead}`+
+        (pn?` ${acts(pn)} that arrived since (${pd}) ${pn===1?"has no heart rate and counts":"have no heart rate and count"} as no load in the plan until Runalyze adds it.`:"")+
+        ` Runalyze holds health data back until the account owner confirms its health-data consent: check runalyze.com first.</div>`;
+    }else if(pn){
+      dqhtml+=`<div class="dqwarn">⚠ Runalyze sends heart rate again, but ${acts(pn)} from the gap (${pd}) still ${pn===1?"has":"have"} no TRIMP `+
+        `and ${pn===1?"counts":"count"} as no load in the plan until Runalyze adds it. The next sync picks ${pn===1?"it":"them"} up.</div>`;
+    }
+  }
   if(d.duplicate_count>0){
     const dl=d.duplicates||[];
     // direct 🗑 per leftover row, so an OLD dup (not the latest activity) is still reachable
@@ -1374,6 +1399,9 @@ let TOKEN_OK=false, HAS_SHAPE=false;   // first-run signals (from /healthz + /ap
 let LAST_PLAN=null;   // §CHAIN3 — the last /api/plan payload, so a race-selector click can re-render
                       // the header locally instead of re-fetching the plan
 let RACE_SEL = (()=>{ try{ return localStorage.getItem("sh.raceSel"); }catch(e){ return null; } })();
+// SH-89 — the local date the stored pick was made on; the drift card needs it to tell a pick made
+// after a race was run from one carried over from before.
+let RACE_SEL_AT = (()=>{ try{ return localStorage.getItem("sh.raceSelAt"); }catch(e){ return null; } })();
 // (§CHAIN3 — a date, or null for the headline. Validity against the CURRENT plan's own chain is
 // checked at render time (renderPlan), never here: a selection from a since-regenerated plan whose
 // chain moved on must fall back to the headline, not dangle.)
@@ -1442,6 +1470,145 @@ function refreshFirstRun(){
     if(inp){ scrollToEl(inp, "center"); inp.focus(); }
   });
 }
+// ── SH-11 — the race-day plan: a text the athlete writes per race, with light markup, shown on /race
+// (private only) and edited from the race list. Display-only: saving it never re-plans.
+// rdRender is pure and self-contained (a det slices it out by name): it escapes FIRST, then marks up
+// headings (# ## ###), lists (- or *), pipe tables and **bold**. No links, no raw HTML, no attributes.
+// Helpers for the page: ?id= names a race with a plan, else the first upcoming one that has one.
+const RD_UNDO = {};   // oid → the plan text a save replaced or cleared; kept until the page reloads
+function rdHasPlan(o){ return !!(o && o.raceday && String(o.raceday).trim()); }
+function rdPickRace(rows, id){
+  const named = rows.find(o => String(o.id) === String(id) && rdHasPlan(o));
+  if(named) return named;
+  return rows.filter(o => o.status === "upcoming" && rdHasPlan(o)).sort((a, b) => a.date.localeCompare(b.date))[0] || null;
+}
+function rdDaysAway(dateIso){
+  const n = new Date(), t = Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()), m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso || "");
+  return m ? Math.round((Date.UTC(+m[1], +m[2] - 1, +m[3]) - t) / 864e5) : null;
+}
+function rdAwayText(d){
+  if(d == null) return "";
+  return d === 0 ? "today" : d > 0 ? `in ${d} day${d===1?"":"s"}` : `${-d} day${d===-1?"":"s"} ago`;
+}
+function rdRender(text){
+  const lines = String(text==null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+  const inl = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  const isHead = l => /^#{1,3}\s+\S/.test(l), isLi = l => /^[-*] /.test(l), isRow = l => /^\s*\|/.test(l);
+  const cellsOf = l => { let t = l.trim(); if(t.startsWith("|")) t = t.slice(1); if(t.endsWith("|")) t = t.slice(0, -1);
+    return t.split("|").map(c => c.trim()); };
+  const out = []; let i = 0;
+  while(i < lines.length){
+    const ln = lines[i];
+    if(!ln.trim()){ i++; continue; }
+    if(isHead(ln)){
+      const m = /^(#{1,3})\s+(.*)$/.exec(ln), n = m[1].length + 1;
+      out.push(`<h${n}>${inl(m[2].trim())}</h${n}>`); i++; continue;
+    }
+    if(isLi(ln)){
+      const items = [];
+      while(i < lines.length && isLi(lines[i])){ items.push(`<li>${inl(lines[i].slice(2).trim())}</li>`); i++; }
+      out.push(`<ul>${items.join("")}</ul>`); continue;
+    }
+    if(isRow(ln)){
+      const rows = [];
+      while(i < lines.length && isRow(lines[i])){ rows.push(cellsOf(lines[i])); i++; }
+      const sep = rows.findIndex(r => r.every(c => /^:?-{2,}:?$/.test(c)));
+      const cell = (tag, r) => `<tr>${r.map(c => `<${tag}>${inl(c)}</${tag}>`).join("")}</tr>`;
+      const head = sep > 0 ? rows.slice(0, sep) : [];
+      const bodyRows = sep >= 0 ? rows.slice(sep + 1) : rows;
+      out.push(`<div class="rd-tablewrap"><table>` +
+        (head.length ? `<thead>${head.map(r => cell("th", r)).join("")}</thead>` : "") +
+        `<tbody>${bodyRows.map(r => cell("td", r)).join("")}</tbody></table></div>`);
+      continue;
+    }
+    const para = [];
+    while(i < lines.length && lines[i].trim() && !isHead(lines[i]) && !isLi(lines[i]) && !isRow(lines[i])){
+      para.push(inl(lines[i].trim())); i++; }
+    out.push(`<p>${para.join("<br>")}</p>`);
+  }
+  return out.join("\n");
+}
+function rdPage(){
+  const host = $("#raceday"); if(!host) return Promise.resolve();
+  return getJSON("/api/objectives").then(rows => { OBJECTIVES = rows; rdPaint(host, rows); },
+    e => tileFail(host, "Race-day plan", rdPage, e));
+}
+function rdPaint(host, rows){
+  const back = `<a class="rd-back" href="/">← Console</a>`;
+  const o = rdPickRace(rows, new URLSearchParams(location.search).get("id"));
+  if(!o){
+    host.innerHTML = back + `<div class="empty">No race-day plan yet. Add one from the race list: Races → Race-day plan.</div>`;
+    return;
+  }
+  document.title = "Sparing Horse — race-day plan, " + o.label;   // a title is text, not markup
+  const gun = o.start_time ? ` · gun ${esc(o.start_time)}${(o.start_tz||o.default_tz) ? " " + esc(o.start_tz||o.default_tz) : ""}` : "";
+  const away = rdAwayText(rdDaysAway(o.date));
+  const saved = o.raceday_at ? `Saved ${esc(new Date(o.raceday_at).toLocaleString())}` : "";
+  const canEdit = !SH_READONLY && !SH_DEMO && o.status === "upcoming";
+  const undo = canEdit && RD_UNDO[o.id] !== undefined ? `<button type="button" class="ghost rdbtn" id="rdPageUndo">Undo the last change</button>` : "";
+  host.innerHTML = back +
+    `<div class="rd-head"><h2>${esc(o.label)}</h2><div class="rd-when">${esc(o.date)}${gun}${away ? " · " + away : ""}</div></div>` +
+    `<div class="rd-body">${rdRender(o.raceday)}</div>` +
+    `<div class="rd-foot">${saved ? `<span>${saved}</span>` : ""}` +
+    (canEdit ? `<button type="button" class="ghost rdbtn" id="rdPageEdit">Edit</button>` : "") + undo + `</div>`;
+  const eb = $("#rdPageEdit"); if(eb) eb.addEventListener("click", () => rdOpenEditor(o.id));
+  const ub = $("#rdPageUndo"); if(ub) ub.addEventListener("click", () => rdUndo(o.id));
+}
+// After a save: refresh whichever surface is showing.
+function rdRepaint(){
+  if(SH_PAGE === "race") rdPage();
+  else if(LAST_PLAN) renderPlan(LAST_PLAN);
+}
+async function rdPost(oid, text){
+  try{
+    const r = await fetch(`/api/objectives/${oid}/raceday`, {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({text})});
+    return await r.json().catch(() => ({ok:false, error:"unexpected answer from the server"}));
+  }catch(e){ return {ok:false, error:"the server could not be reached — try again"}; }
+}
+let RD_EDIT = null;   // the objective id the editor is open on
+function rdOpenEditor(oid){
+  const o = OBJECTIVES.find(x => x.id === oid), dlg = $("#racedayDialog"); if(!o || !dlg) return;
+  RD_EDIT = oid;
+  $("#rdTitle").textContent = "Race-day plan — " + o.label;   // textContent: text, not markup
+  $("#rdText").value = o.raceday || "";
+  $("#rdOpen").href = `/race?id=${oid}`;
+  const st = $("#rdStatus"); st.textContent = ""; st.classList.remove("err");
+  if(!dlg.open) dlg.showModal();
+}
+async function rdSave(){
+  const o = OBJECTIVES.find(x => x.id === RD_EDIT); if(!o) return;
+  const txt = $("#rdText").value, st = $("#rdStatus"), empty = !txt.trim(), had = rdHasPlan(o);
+  if(empty && had){
+    if(!await confirmDanger({title:"Clear the race-day plan?",
+        intro:"The plan comes off the race and its page is empty again.",
+        lines:[[o.label, o.date].join(" · ")],
+        alt:"An Undo button stays on the race row until the page reloads.",
+        confirmLabel:"Clear"})) return;
+  }
+  const btn = $("#rdSave"); btn.disabled = true; st.classList.remove("err"); st.textContent = "Saving…";
+  const prev = o.raceday;
+  const d = await rdPost(o.id, empty ? null : txt);
+  btn.disabled = false;
+  if(!d.ok){ st.classList.add("err"); st.textContent = d.error || "could not save"; return; }
+  if(had && prev !== d.raceday) RD_UNDO[o.id] = prev;
+  o.raceday = d.raceday; o.raceday_at = d.raceday_at;
+  st.textContent = ""; $("#racedayDialog").close(); rdRepaint();
+}
+async function rdUndo(oid){
+  const o = OBJECTIVES.find(x => x.id === oid); if(!o || RD_UNDO[oid] === undefined) return;
+  const d = await rdPost(oid, RD_UNDO[oid]);
+  if(!d.ok){ await notice({title:"Could not undo", intro:d.error || "unknown", tone:"danger"}); return; }
+  delete RD_UNDO[oid];
+  o.raceday = d.raceday; o.raceday_at = d.raceday_at; rdRepaint();
+}
+(function(){
+  const dlg = $("#racedayDialog"); if(!dlg) return;
+  $("#rdSave").addEventListener("click", rdSave);
+  $("#rdCancel").addEventListener("click", () => dlg.close());
+  $("#rdClose").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("click", e => { if(e.target === dlg) dlg.close(); });
+})();
 function objManager(p){
   // Priority chip: static on the public view; an inline A|B|C selector on the private console
   // (clicking a letter POSTs /priority and re-periodizes — same path as the adjudication "Set B").
@@ -1475,6 +1642,7 @@ function objManager(p){
       ${priBadge(o)}
       <span>${esc(o.label)}${isCurrent?' <span class="muted mono" style="font-size:11px">· current</span>':''}</span>
       <span class="od">${dateCell(o)}${timeCell(o)} · ${esc(o.type)} · ${esc(o.target)}</span>
+      ${SH_READONLY?'':`<button class="ghost rdbtn rdopen" data-oid="${o.id}" title="The plan for race day — stages, fuel, notes — shown on its own page">Race-day plan${rdHasPlan(o)?" ✓":""}</button>${RD_UNDO[o.id]!==undefined?`<button class="ghost rdbtn rdundo" data-oid="${o.id}" title="Put back the plan text this race had before the last save">Undo</button>`:""}`}
       ${SH_READONLY?'':`<button class="x" data-oid="${o.id}">remove</button>`}
     </div>`;}).join("") || `<div class="muted" style="font-size:13px">No objectives — maintenance mode.</div>`;
   if(SH_READONLY) return `<div class="objs">${rows}</div>`;   // public: list only, no controls
@@ -1656,6 +1824,9 @@ function wireObjActions(){
       renderPlan(LAST_PLAN);
     });
   });
+  // SH-11 — the race-day plan: open the editor / undo the last replace-or-clear (display-only, no re-plan)
+  document.querySelectorAll(".obj .rdopen").forEach(b=>b.addEventListener("click", ()=>rdOpenEditor(+b.dataset.oid)));
+  document.querySelectorAll(".obj .rdundo").forEach(b=>b.addEventListener("click", ()=>rdUndo(+b.dataset.oid)));
   document.querySelectorAll(".obj .x").forEach(btn=>btn.addEventListener("click", async ()=>{
     if(btn.disabled) return;   // §OBJ2
     const o=OBJECTIVES.find(x=>String(x.id)===btn.dataset.oid);
@@ -2644,6 +2815,8 @@ function renderPlan(p){
       `<span class="ocount" id="objcount"></span>`+
       ((p.feasibility&&(p.feasibility.verdict||o.target))?`<span class="overdict">Verdict — <b style="color:var(--text)">${esc(p.feasibility.verdict||o.target)}</b></span>`:"")
     : "";
+  // SH-11 — a race with a race-day plan links to its page (the field never reaches the public box)
+  if(ob && cdObj && rdHasPlan(cdObj)) ob.insertAdjacentHTML("beforeend", `<a class="rdlink" href="/race?id=${encodeURIComponent(cdObj.id)}">Race-day plan</a>`);
   // arm AFTER the innerHTML above lands the span; no shown race (or no bar) disarms the tick.
   // Works identically on the public box — date + start_time are allowlisted and #objbar exists there.
   renderCourseStrip(p, today0);   // SH-140 — the course strip sits under the objective card
@@ -3149,7 +3322,8 @@ function renderPlan(p){
   host.querySelectorAll(".chainrace[data-race]").forEach(el=>{
     const pick=()=>{
       RACE_SEL = el.dataset.race;
-      try{ localStorage.setItem("sh.raceSel", RACE_SEL); }catch(e){}
+      RACE_SEL_AT = (LOG&&LOG.today)||new Date().toISOString().slice(0,10);   // SH-89
+      try{ localStorage.setItem("sh.raceSel", RACE_SEL); localStorage.setItem("sh.raceSelAt", RACE_SEL_AT); }catch(e){}
       renderPlan(LAST_PLAN);
       loadDrift();
     };
@@ -3617,10 +3791,21 @@ async function loadDrift(){
   // §CHAIN4 — the viewed race (RACE_SEL when it names a leg of THIS chain, else the next race ahead,
   // else null for the headline) rides along; the server ignores a date that isn't in the CURRENT
   // plan's own chain and falls back to the headline itself.
-  const vr = viewRaceOf(LAST_PLAN, (LOG&&LOG.today) || new Date().toISOString().slice(0,10));   // §CHAIN4
-  const driftUrl = "/api/plandrift" + (vr ? `?race=${encodeURIComponent(vr.date)}` : "");
+  const today=(LOG&&LOG.today)||new Date().toISOString().slice(0,10);
+  const vr = viewRaceOf(LAST_PLAN, today);   // §CHAIN4
+  // SH-89 — a pick of a race already run, or (one leg left) a stored pick at all, rides along
+  const race = (RACE_SEL && RACE_SEL < today) ? RACE_SEL : vr ? vr.date : (RACE_SEL || null);
+  const q=[];
+  if(race) q.push("race="+encodeURIComponent(race));
+  if(race && race===RACE_SEL && RACE_SEL_AT) q.push("picked="+encodeURIComponent(RACE_SEL_AT));
+  const driftUrl = "/api/plandrift" + (q.length ? "?"+q.join("&") : "");
   let d; try{ d=await getJSON(driftUrl); }catch(e){ tileFail(host, "Plan drift", loadDrift, e); return; }
   if(!d || !d.ok){ host.innerHTML=`<div class="empty">${esc((d&&d.error)||"No plan history yet.")}</div>`; return; }
+  // SH-89 — a stored pick of a race that is no longer on offer (past the reckoning window) is stale
+  if(RACE_SEL && RACE_SEL < today && !(d.races||[]).some(x=>x.date===RACE_SEL)){
+    RACE_SEL=null; RACE_SEL_AT=null;
+    try{ localStorage.removeItem("sh.raceSel"); localStorage.removeItem("sh.raceSelAt"); }catch(e){}
+  }
   const MUTED="var(--muted)", ACC="var(--accent)";
   // 1 — cumulative distance
   const dc=d.distance.current||[];
@@ -3658,12 +3843,19 @@ async function loadDrift(){
   let cap=`Baseline: plan of <b style="color:var(--text)">${a.for_date}</b>`+
     (a.is_current?` — just sealed (the first complete road); drift accrues from here`:"")+
     ` · ${a.versions} version${a.versions>1?"s":""} on record`+
-    (r.label?` · ${esc(r.label)}${r.weeks_away!=null?` (${r.weeks_away}w out)`:""}`:"");
+    (r.label?` · ${esc(r.label)}${(r.date && r.date<d.today)?" (run)":r.weeks_away!=null?` (${r.weeks_away}w out)`:""}`:"");
   if(d.duplicate_count>0) cap+=`<br><span class="warn">⚠ ${d.duplicate_count} duplicate activity is inflating the snapshot the plan seeds from — fix it in Runalyze to clean the projection (actuals here already ignore it; if you already removed it on Runalyze, use 🗑 Delete from local copy to drop the leftover row).</span>`;
   // §CHAIN3 — a multi-A build can read any of its own legs; point at the selector when there's a
   // choice to make (single-A never shows this — `races` comes back empty).
-  if((d.races||[]).length>1) cap+=`<div class="note" style="margin-top:2px">Showing ${esc(r.label||'the headline race')} — pick a race in the chain strip above to switch.</div>`;
+  // SH-89 — with a race already run in the list the switch below replaces this note.
+  const hasRun=(d.races||[]).some(x=>x.date<d.today);
+  if((d.races||[]).length>1 && !hasRun) cap+=`<div class="note" style="margin-top:2px">Showing ${esc(r.label||'the headline race')} — pick a race in the chain strip above to switch.</div>`;
+  const raceSwitch = hasRun ? `<div class="driftseg driftrace" role="group" aria-label="Race shown">${
+    d.races.map(x=>{ const run=x.date<d.today, on=x.date===r.date;
+      return `<button type="button" data-race="${esc(x.date)}"${on?' class="on"':''} aria-pressed="${on}" title="${run?"How this race went: fitness on the day, the finish against the goal and the engine's predicted range":"The live score and the road toward this race"}">${esc(x.label||x.date)}${run?" · run":""}</button>`;
+    }).join("")}</div>` : "";
   host.innerHTML=`${scorecardHTML(d.scorecard, r)}<div class="driftcap">${cap}</div>
+    ${raceSwitch}
     <div class="driftseg" role="group" aria-label="Drift comparison">
       <button type="button" data-dm="founding" class="on" aria-pressed="true" title="Your original plan for this goal vs where it stands now — how the road has moved over time">Original → Now</button>
       <button type="button" data-dm="compare" aria-pressed="false" title="Your current road vs the road the other regime would prescribe from today — the assertive build your data could unlock, or the conservative floor the engine would fall back to">Conservative vs Assertive</button></div>
@@ -3703,7 +3895,7 @@ async function loadDrift(){
   const REGNAME={caution:"Conservative",assertive:"Assertive"};   // one word per regime, matches the plan badge
   const rn=s=>REGNAME[s]||(s?s.charAt(0).toUpperCase()+s.slice(1):s);
   const drawCompare=async()=>{
-    if(!cfTried){ cfTried=true; try{ cfData=(await getJSON(driftUrl+(RACE_SEL?"&":"?")+"compare=1")).counterfactual; }catch(e){} }
+    if(!cfTried){ cfTried=true; try{ cfData=(await getJSON(driftUrl+(driftUrl.includes("?")?"&":"?")+"compare=1")).counterfactual; }catch(e){} }
     const cf=cfData, cav=$("#drift-caveat");
     if(!cf){ if(cav){ cav.textContent="Comparison needs an objective set."; cav.style.display=""; } return; }
     const ACC2="var(--accent2, var(--accent))", ACC="var(--accent)";
@@ -3749,11 +3941,16 @@ async function loadDrift(){
       cav.style.display=""; }
   };
   const paint=(mode)=>{
-    host.querySelectorAll(".driftseg button").forEach(b=>{
+    host.querySelectorAll(".driftseg button[data-dm]").forEach(b=>{
       b.classList.toggle("on", b.dataset.dm===mode); b.setAttribute("aria-pressed", b.dataset.dm===mode); });
     if(mode==="compare") drawCompare(); else drawFounding();
   };
-  host.querySelectorAll(".driftseg button").forEach(b=>b.addEventListener("click",()=>paint(b.dataset.dm)));
+  host.querySelectorAll(".driftseg button[data-dm]").forEach(b=>b.addEventListener("click",()=>paint(b.dataset.dm)));
+  host.querySelectorAll(".driftrace button[data-race]").forEach(b=>b.addEventListener("click",()=>{
+    RACE_SEL=b.dataset.race; RACE_SEL_AT=today;                          // SH-89
+    try{ localStorage.setItem("sh.raceSel", RACE_SEL); localStorage.setItem("sh.raceSelAt", RACE_SEL_AT); }catch(e){}
+    renderPlan(LAST_PLAN); loadDrift();
+  }));
   drawFounding();
 }
 
@@ -4360,8 +4557,9 @@ async function saveSecret(key, clear, quiet){
 // learn whether the LLM layer is configured (§6c) before the plan/objectives render.
 // §RB — the /runs explorer boots only what it shows: the calendar + the activity tile; the
 // dashboard's status loaders (plan, drift, shape, health…) stay dashboard-only.
-if(SH_PAGE==="runs"||SH_PAGE==="music"){   // §BEAT — the /music page boots its own loaders (music.js)
+if(SH_PAGE==="runs"||SH_PAGE==="music"||SH_PAGE==="race"){   // §BEAT — the /music page boots its own loaders (music.js)
   if(SH_PAGE==="runs"){ loadRunsCal(); loadRecent(); }
+  if(SH_PAGE==="race") rdPage();   // SH-11 — the race-day plan page shows the plan alone
   // the explorer shows the same footer as the dashboard, so it needs the same sync time; /healthz
   // is the one read it already has a reason to make (private-only page, so `last_sync` is served).
   fetch("/healthz").then(r=>r.json()).then(d=>{ SYNC_LAST=d.last_sync||null; noteSync(d.last_sync);
@@ -4542,6 +4740,15 @@ if(SH_PAGE==="today"){
   const l=$("#todayLink"); if(l){ l.textContent="← Dashboard"; l.href="/"; l.title="Back to the dashboard"; }
   const mt=document.querySelector('.mnav-btn[data-goto="today"]'); if(mt) mt.setAttribute("aria-current","page");
   loadReadiness();
+  // SH-11 — a race with a race-day plan inside 21 days gets one line to its page (the field never reaches the public box)
+  getJSON("/api/objectives").then(rows=>{
+    const n=new Date(), today=`${n.getFullYear()}-${String(n.getMonth()+1).padStart(2,"0")}-${String(n.getDate()).padStart(2,"0")}`;
+    const o=(rows||[]).filter(x=>x.status==="upcoming" && x.date>=today && rdHasPlan(x)).sort((a,b)=>a.date.localeCompare(b.date))[0];
+    const d=o?rdDaysAway(o.date):null;
+    const host=$("#coursestrip");
+    if(o && d!=null && d<=21 && host && !$("[data-today-raceday]"))
+      host.insertAdjacentHTML("afterend", `<div class="rdline" data-today-raceday="1"><a href="/race?id=${encodeURIComponent(o.id)}">Race-day plan →</a> <span class="muted">${esc(o.label)} · ${esc(rdAwayText(d))}</span></div>`);
+  }).catch(()=>{});
   // §LIMITS (0.58.0) — this week's binding limit, from the plan's own limits block
   getJSON("/api/plan").then(p=>{
     const today=new Date().toISOString().slice(0,10);
@@ -4566,6 +4773,9 @@ if(SH_PAGE==="today"){
   document.title="Sparing Horse — run browser";
   const l=$("#runsLink"); if(l){ l.textContent="← Dashboard"; l.href="/"; l.title="Back to the status dashboard"; }
   const mr=$("#mnavruns"); if(mr) mr.setAttribute("aria-current","page");
+}else if(SH_PAGE==="race"){
+  // SH-11 — the race-day plan page: rdPage() paints it; nothing of the dashboard boots here
+  document.title="Sparing Horse — race-day plan";
 }else if(SH_PAGE==="music"){
   // §BEAT — the music page's chrome and loaders live in music.js; nothing of the dashboard boots here
 }else if(SH_READONLY){
@@ -4720,7 +4930,7 @@ window.addEventListener("popstate", e=>{
     if(!b || !b.dataset.goto) return;                   // the Runs tab is a real <a> — let it navigate
     go(b.dataset.goto, true);
   });
-  if(SH_PAGE!=="runs") go(SH_LANDING || (location.hash || "").replace("#",""), false);   // §BACK — the landing tab (?tab=, then #hash, else today)
+  if(SH_PAGE!=="runs" && SH_PAGE!=="race") go(SH_LANDING || (location.hash || "").replace("#",""), false);   // §BACK — the landing tab (?tab=, then #hash, else today)
 })();
 
 

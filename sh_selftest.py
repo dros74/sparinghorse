@@ -11744,6 +11744,164 @@ def _stc_plandrift_race():
                got={"violations": fails or "none"})
 
 
+def _stc_plandrift_run_race():
+    """SH-89 — the drift card keeps a just-run A-race on a switch. The engine's chain is future-only,
+    so the day after the first race of a two-A build the saved plan's chain is the later race alone:
+    the card followed that race, `races` came back empty and `?race=<first race>` was ignored — "how
+    the race went" showed on race day only. On the private box the race just run now stays on offer
+    for the reckoning window, the card OPENS on it while its recovery lasts, and a pick made on or
+    after its day (`picked`) overrides that default. The public box (`READONLY`) keeps the old answer.
+
+    Fixture: two A marathons (12 and 34 weeks out), plans generated and saved through `S.save_plan`
+    under a pinned clock at the start, the day before the first race, its day, and the day after (the
+    chain is then the second race alone, asserted: without that the det proves nothing), plus a
+    race-day run row. Checks: (a) the day after, no params, the card shows the first race with a
+    reckoning and lists both; (b) `?race=<second>` with no `picked` is still the first race; (c) with
+    `picked` = the day after it is the second race, no reckoning; (d) `?race=<first>` reckons against
+    the same founding road the race-day request returned; (e) past the recovery weeks the default is
+    the race ahead, the first stays listed and reachable; (f) past the reckoning window the list is
+    empty and the first race's date is ignored; (g) with READONLY the answer is the race ahead and
+    no list.
+
+    Revert tooth: with `_drift_run_races` returning nothing the day-after default must be the second
+    race — the first-race answer in (a) can only come from the new path."""
+    import sqlite3 as _sq
+    real_dt = S.datetime
+    mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+    mem.executescript(S.SCHEMA)
+    t0 = real_dt.now().date()
+    r1 = t0 + S.timedelta(weeks=12)
+    r2 = t0 + S.timedelta(weeks=34)
+    mem.execute("INSERT INTO shape_snapshots(snapshot_date,effective_vo2max,fitness,fatigue) VALUES(?,?,?,?)",
+                (t0.isoformat(), 50.0, 30.0, 28.0))
+    for lbl, d, tgt in (("First Marathon", r1, "3:59"), ("Second Marathon", r2, "finish")):
+        mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                    ("marathon", lbl, d.isoformat(), tgt, "A", "upcoming", S._now_iso()))
+    mem.commit()
+    fails = []
+    NAME = "plandrift-run-race"
+    DESC = "SH-89 drift card keeps a just-run race on a switch"
+
+    def clock(day):
+        pinned = real_dt(day.year, day.month, day.day, 12, 0, 0)
+
+        class _Clock(real_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return pinned.replace(tzinfo=tz) if tz is not None else pinned
+
+            @classmethod
+            def utcnow(cls):
+                return pinned
+
+            @classmethod
+            def today(cls):
+                return pinned
+        return _Clock
+
+    def regen(day):
+        undo = _patch_globals(datetime=clock(day), get_db=(lambda: mem))
+        try:
+            pl = S.generate_plan(mem, force_regime="assertive")
+            if pl.get("ok"):
+                S.save_plan(mem, pl)
+            return pl
+        finally:
+            undo()
+
+    def ask(day, url, **patch):
+        undo = _patch_globals(datetime=clock(day), get_db=(lambda: mem), **patch)
+        try:
+            with S.app.test_request_context(url):
+                return (S.api_plandrift().get_json() or {})
+        finally:
+            undo()
+
+    for day in (t0, r1 - S.timedelta(days=1), r1):
+        pl = regen(day)
+        if not pl.get("ok") or len(pl.get("chain") or []) != 2:
+            fails.append(f"fixture plan at {day} not a 2-race chain: ok={pl.get('ok')} "
+                         f"chain={len(pl.get('chain') or [])}")
+            return _st("det", NAME, DESC, passed=False, expect="fixture builds a 2-race chain", got=fails)
+    d_race_day = ask(r1, f"/api/plandrift?race={r1.isoformat()}")
+    mem.execute("INSERT INTO activities(date_time,date,sport,distance,duration,elapsed_time,hr_avg,trimp) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (r1.isoformat() + "T08:00:00", r1.isoformat(), "Running", 42.4,
+                 4 * 3600 - 120, 4 * 3600 - 60, 150, 320.0))
+    mem.commit()
+    day1 = r1 + S.timedelta(days=1)
+    pl = regen(day1)
+    chain = pl.get("chain") or []
+    if not pl.get("ok") or [c.get("label") for c in chain] != ["Second Marathon"] and \
+       (pl.get("objective") or {}).get("label") != "Second Marathon" or \
+       any(c.get("date") == r1.isoformat() for c in chain):
+        fails.append(f"fixture: the plan the day after still carries the first race: "
+                     f"objective={pl.get('objective')} chain={[c.get('label') for c in chain]}")
+        return _st("det", NAME, DESC, passed=False, expect="chain = the second race alone", got=fails)
+
+    F, Sx = "First Marathon", "Second Marathon"
+    R1, R2 = r1.isoformat(), r2.isoformat()
+
+    def lab(d):
+        return (d.get("race") or {}).get("label")
+
+    def reck(d):
+        return (d.get("scorecard") or {}).get("reckoning")
+
+    a = ask(day1, "/api/plandrift")
+    if lab(a) != F or not reck(a):
+        fails.append(f"(a) day after, no params: race={a.get('race')} reckoning={bool(reck(a))}")
+    if [x.get("label") for x in a.get("races") or []] != [F, Sx]:
+        fails.append(f"(a) races = {a.get('races')}, want [{F}, {Sx}]")
+    b = ask(day1, f"/api/plandrift?race={R2}")
+    if lab(b) != F:
+        fails.append(f"(b) ?race=<second> with no picked: race={b.get('race')}, want {F}")
+    b2 = ask(day1, f"/api/plandrift?race={R2}&picked={(r1 - S.timedelta(days=1)).isoformat()}")
+    if lab(b2) != F:
+        fails.append(f"(b) a pick made before the race's day: race={b2.get('race')}, want {F}")
+    c = ask(day1, f"/api/plandrift?race={R2}&picked={day1.isoformat()}")
+    if lab(c) != Sx or reck(c) or (c.get("scorecard") or {}).get("settled"):
+        fails.append(f"(c) picked after the run: race={c.get('race')} reckoning={bool(reck(c))} "
+                     f"settled={(c.get('scorecard') or {}).get('settled')}")
+    d = ask(day1, f"/api/plandrift?race={R1}")
+    if lab(d) != F or not reck(d):
+        fails.append(f"(d) ?race=<first>: race={d.get('race')} reckoning={bool(reck(d))}")
+    elif (d.get("anchor") or {}).get("for_date") != (d_race_day.get("anchor") or {}).get("for_date"):
+        fails.append(f"(d) founding road moved: day-after anchor {(d.get('anchor') or {}).get('for_date')} "
+                     f"vs race-day {(d_race_day.get('anchor') or {}).get('for_date')}")
+
+    # (g) and the tooth read the same saved state as (a): before the later plans are banked
+    g = ask(day1, "/api/plandrift", READONLY=True)
+    if lab(g) != Sx or g.get("races"):
+        fails.append(f"(g) READONLY: race={g.get('race')} races={g.get('races')}, want {Sx} and no list")
+
+    tooth = ask(day1, "/api/plandrift", _drift_run_races=lambda *a_, **k_: [])
+    if lab(tooth) != Sx:
+        fails.append(f"revert tooth: with the run-race path off the day-after default is "
+                     f"{tooth.get('race')}, want {Sx} (the check in (a) would be vacuous)")
+
+    day6 = r1 + S.timedelta(weeks=6, days=1)
+    regen(day6)
+    e = ask(day6, "/api/plandrift")
+    if lab(e) != Sx or F not in [x.get("label") for x in e.get("races") or []]:
+        fails.append(f"(e) after the recovery weeks: race={e.get('race')} races={e.get('races')}")
+    e2 = ask(day6, f"/api/plandrift?race={R1}")
+    if lab(e2) != F or not reck(e2):
+        fails.append(f"(e) ?race=<first> after recovery: race={e2.get('race')} reckoning={bool(reck(e2))}")
+
+    day12 = r1 + S.timedelta(weeks=12, days=1)
+    regen(day12)
+    f = ask(day12, "/api/plandrift")
+    f2 = ask(day12, f"/api/plandrift?race={R1}")
+    if f.get("races") or lab(f2) != Sx:
+        fails.append(f"(f) past the reckoning window: races={f.get('races')} ?race=<first> -> {f2.get('race')}")
+
+    return _st("det", NAME, DESC, passed=not fails,
+               expect="the just-run race is listed and opened on during recovery, a later pick wins, "
+                      "the public box is unchanged",
+               got={"violations": fails or "none"})
+
+
 def _stc_latest_running():
     """latest_running_activity — the tile filters to RUNNING-family (trail/treadmill count) and notes a
     non-run only when it's the most-recent activity. Pure/in-memory."""
@@ -12545,7 +12703,7 @@ def _stc_calibration_inventory():
                    expect="run on a checkout", got={"engine_science": "absent"})
     # Plumbing: rate limits, cache lifetimes, schema versions, HTTP headers. Nothing here shapes a
     # prescription or a projection, so nothing here is calibration.
-    PLUMBING = {"LIMITS_LAID_TOL","_SCHED_MEM", "PAGE_DELAY", "AUTO_SYNC_THROTTLE", "SCHED_STALE_HOURS", "PROFILE_VERSION", "STRUCT_VERSION",
+    PLUMBING = {"LIMITS_LAID_TOL", "SNAPSHOT_BLANK_MIN_CTL", "HEALTH_GAP_PENDING_DAYS", "_SCHED_MEM", "PAGE_DELAY", "AUTO_SYNC_THROTTLE", "SCHED_STALE_HOURS", "PROFILE_VERSION", "STRUCT_VERSION",
                 "SUUNTO_ACTIVITY_RUNNING", "EXPORT_FORMAT",
                 "CAD_ONE_LEG_BELOW",   # SH-106 — which unit a cadence stream is in; a display fix, no plan reads it
                 "_EXPLAIN_CACHE_MAX",
@@ -21750,6 +21908,180 @@ def _stc_objective_time(db):
                got={"violations": fails or "none"})
 
 
+def _stc_objective_raceday(db):
+    """SH-11 — a race's race-day plan: free text with light markup, shown on the private /race page.
+    Display-only like the gun time, so the write path is NOT replan(). Driven through the real
+    endpoint; probe rows are inserted directly (no re-plan) and deleted afterwards.
+      (a) POST …/raceday sets the text; the row stores it with CRLF normalised to LF and trailing
+          whitespace stripped; raceday_at is stamped; the private GET /api/objectives carries both.
+      (b) whitespace-only text and null clear both columns to NULL; a non-string is a JSON 400; 20001
+          characters is a JSON 400 and the row is unchanged.
+      (c) a missing id is a JSON 404; a done race and a removed race are each a JSON 409.
+      (d) no re-plan: the plans table is untouched across set, change and clear.
+      (e) public: with READONLY the GET /api/objectives rows carry neither key, the POST is 403 and
+          GET /race redirects to /; both keys are in _PV_WITHHELD and neither is in _PV_OBJECTIVES.
+      (f) demo: with DEMO the POST is a 403 carrying demo: true and the row is unchanged.
+      (g) migration: an objectives table predating the two columns gains them via init_db,
+          idempotently, keeping its rows.
+      (h) the private GET /race answers 200 with data-page="race" and the plan section."""
+    from datetime import timedelta
+    import tempfile as _tf
+    fails = []
+    label = "selftest-raceday-probe"
+    date_probe = (S.datetime.now().date() + timedelta(days=240)).isoformat()
+    saved_ro, saved_demo, saved_path = S.READONLY, S.DEMO, S.DB_PATH
+    c = S.app.test_client()
+
+    def is_json(r):
+        return (r.headers.get("Content-Type") or "").startswith("application/json")
+
+    def mk(suffix, status="upcoming"):
+        rid = db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) "
+                         "VALUES (?,?,?,?,?,?,?)",
+                         ("marathon", label + suffix, date_probe, "finish", "B", status, S._now_iso())).lastrowid
+        db.commit()
+        return rid
+
+    def cols(oid):
+        return db.execute("SELECT raceday, raceday_at FROM objectives WHERE id=?", (oid,)).fetchone()
+
+    try:
+        S.READONLY = False
+        S.DEMO = False
+        oid = mk("")
+        plans0 = db.execute("SELECT COUNT(*) FROM plans").fetchone()[0]
+        # (a) set
+        r = c.post(f"/api/objectives/{oid}/raceday", json={"text": "# Plan\r\n- eat\r\n- run  \r\n\r\n"})
+        d = r.get_json() or {}
+        want = "# Plan\n- eat\n- run"
+        if r.status_code != 200 or not is_json(r) or not d.get("ok") or d.get("raceday") != want or not d.get("raceday_at"):
+            fails.append(f"(a) POST answered {r.status_code} {d} — want 200 ok with the normalised text and a stamp")
+        row = cols(oid)
+        if row["raceday"] != want or not row["raceday_at"]:
+            fails.append(f"(a) the row stores {tuple(row)!r} — want the LF-normalised text and a stamp")
+        got = next((o for o in (c.get("/api/objectives").get_json() or []) if o.get("id") == oid), None)
+        if not got or got.get("raceday") != want or not got.get("raceday_at"):
+            fails.append(f"(a) private GET /api/objectives doesn't carry both columns: {got}")
+        # (d) change, then (b) clear forms
+        r = c.post(f"/api/objectives/{oid}/raceday", json={"text": "second"})
+        if r.status_code != 200 or cols(oid)["raceday"] != "second":
+            fails.append(f"(d) changing the text answered {r.status_code}, row {tuple(cols(oid))!r}")
+        for blank in ("  \n\t ", None, ""):
+            c.post(f"/api/objectives/{oid}/raceday", json={"text": "again"})
+            r = c.post(f"/api/objectives/{oid}/raceday", json={"text": blank})
+            row = cols(oid)
+            if r.status_code != 200 or row["raceday"] is not None or row["raceday_at"] is not None:
+                fails.append(f"(b) text {blank!r} answered {r.status_code} and leaves {tuple(row)!r} — want both NULL")
+        c.post(f"/api/objectives/{oid}/raceday", json={})   # an absent key clears too
+        if cols(oid)["raceday"] is not None:
+            fails.append("(b) an absent text key did not clear the plan")
+        c.post(f"/api/objectives/{oid}/raceday", json={"text": "keep"})
+        before = tuple(cols(oid))
+        for junk in (123, ["a"], {"a": 1}, True):
+            r = c.post(f"/api/objectives/{oid}/raceday", json={"text": junk})
+            dj = r.get_json() or {}
+            if r.status_code != 400 or not is_json(r) or dj.get("ok") is not False:
+                fails.append(f"(b) text {junk!r} answered {r.status_code} {dj} — want JSON 400")
+        r = c.post(f"/api/objectives/{oid}/raceday", json={"text": "x" * 20001})
+        dj = r.get_json() or {}
+        if r.status_code != 400 or not is_json(r) or dj.get("ok") is not False or "20000" not in str(dj.get("error")):
+            fails.append(f"(b) 20001 characters answered {r.status_code} {dj} — want JSON 400 naming the limit")
+        r = c.post(f"/api/objectives/{oid}/raceday", json={"text": "y" * 20000})
+        if r.status_code != 200:
+            fails.append(f"(b) exactly 20000 characters answered {r.status_code} — want 200")
+        c.post(f"/api/objectives/{oid}/raceday", json={"text": "keep"})
+        if tuple(cols(oid))[0] != before[0]:
+            fails.append("(b) a rejected write changed the row")
+        # (c) missing, done, removed
+        r = c.post("/api/objectives/999999/raceday", json={"text": "x"})
+        if r.status_code != 404 or not is_json(r) or (r.get_json() or {}).get("ok") is not False:
+            fails.append(f"(c) a missing id answered {r.status_code} — want JSON 404")
+        for st in ("done", "removed"):
+            rid = mk("-" + st, st)
+            r = c.post(f"/api/objectives/{rid}/raceday", json={"text": "x"})
+            dj = r.get_json() or {}
+            if r.status_code != 409 or not is_json(r) or dj.get("ok") is not False:
+                fails.append(f"(c) a {st} race answered {r.status_code} {dj} — want JSON 409")
+            if cols(rid)["raceday"] is not None:
+                fails.append(f"(c) a {st} race stored a plan")
+        # (d) no re-plan across all of the above
+        if db.execute("SELECT COUNT(*) FROM plans").fetchone()[0] != plans0:
+            fails.append("(d) /raceday created a plan row — the plan text must not re-periodize")
+        # (e) public
+        S.READONLY = True
+        try:
+            pub = next((o for o in (c.get("/api/objectives").get_json() or []) if o.get("id") == oid), None)
+            pr = c.post(f"/api/objectives/{oid}/raceday", json={"text": "public write"})
+            page = c.get("/race")
+        finally:
+            S.READONLY = False
+        if not pub or "raceday" in pub or "raceday_at" in pub:
+            fails.append(f"(e) the public row carries the plan: {pub}")
+        if pr.status_code != 403:
+            fails.append(f"(e) the public POST answered {pr.status_code} — want 403")
+        if page.status_code != 302 or (page.headers.get("Location") or "").replace("http://localhost", "") != "/":
+            fails.append(f"(e) the public GET /race answered {page.status_code} → {page.headers.get('Location')} — want 302 to /")
+        if cols(oid)["raceday"] != "keep":
+            fails.append("(e) the public POST changed the row")
+        for k in ("objectives[].raceday", "objectives[].raceday_at"):
+            if k not in S._PV_WITHHELD:
+                fails.append(f"(e) {k} is not registered withheld")
+        for k in ("raceday", "raceday_at"):
+            if k in S._PV_OBJECTIVES:
+                fails.append(f"(e) {k} is allowlisted in _PV_OBJECTIVES")
+        # (f) demo
+        S.DEMO = True
+        try:
+            r = c.post(f"/api/objectives/{oid}/raceday", json={"text": "demo write"})
+            gr = c.get("/api/objectives")
+            pg = c.get("/race")
+        finally:
+            S.DEMO = False
+        dj = r.get_json() or {}
+        if r.status_code != 403 or dj.get("demo") is not True or dj.get("ok") is not False:
+            fails.append(f"(f) the demo POST answered {r.status_code} {dj} — want 403 with demo: true")
+        if cols(oid)["raceday"] != "keep":
+            fails.append("(f) the demo POST changed the row")
+        if gr.status_code != 200 or pg.status_code != 200:
+            fails.append(f"(f) the demo reads must stay open: /api/objectives {gr.status_code}, /race {pg.status_code}")
+        # (h) the private page
+        r = c.get("/race")
+        doc = r.get_data(as_text=True)
+        if r.status_code != 200 or 'data-page="race"' not in doc or 'id="sec-raceday"' not in doc:
+            fails.append(f"(h) private GET /race answered {r.status_code}; page tag and section missing from the document")
+        # (g) the migration heals a pre-SH-11 table, twice
+        tmp = S.Path(_tf.mkdtemp())
+        S.DB_PATH = tmp / "sparinghorse.db"
+        old = S.connect_db()
+        old.executescript(S.SCHEMA)
+        old.execute("ALTER TABLE objectives DROP COLUMN raceday_at")
+        old.execute("ALTER TABLE objectives DROP COLUMN raceday")
+        old.execute("INSERT INTO objectives (type,label,date) VALUES ('marathon','mig-raceday',?)", (date_probe,))
+        old.commit(); old.close()
+        S.init_db(); S.init_db()
+        chk = S.connect_db()
+        have = {x["name"] for x in chk.execute("PRAGMA table_info(objectives)").fetchall()}
+        for k in ("raceday", "raceday_at"):
+            if k not in have:
+                fails.append(f"(g) objectives.{k} missing after init_db on a pre-SH-11 table")
+        if chk.execute("SELECT COUNT(*) FROM objectives WHERE label='mig-raceday'").fetchone()[0] != 1:
+            fails.append("(g) the migration lost a pre-existing row")
+        chk.close()
+    finally:
+        S.DB_PATH = saved_path
+        db.execute("DELETE FROM objectives WHERE lower(label) LIKE lower(?)", (label + "%",))
+        db.commit()
+        S.READONLY, S.DEMO = saved_ro, saved_demo
+    return _st("det", "objective-raceday",
+               "a race's race-day plan (SH-11): POST /api/objectives/<id>/raceday sets, changes and clears "
+               "it with the /time guards (string only, 20000-character limit, upcoming races only) and NO "
+               "re-periodization; the public box neither carries nor takes it and /race redirects there; "
+               "the demo refuses the write; init_db migrates a pre-SH-11 table idempotently; the private "
+               "/race page is served",
+               passed=not fails, expect="see docstring (a)-(h)",
+               got={"violations": fails or "none"})
+
+
 def _stc_availability_restore(db):
     """SH-49 — the undo of the away-window ✕ (§OBJ3's twin): POST /api/availability/<id>/restore puts
     the SAME row back. The owner's rule (2026-09-23): a control that discards data or re-plans gets a
@@ -22388,6 +22720,472 @@ def _stc_sync_refresh():
     return _st("det", "sync-refresh",
                "an edited-down activity converges on re-sync (refresh, not skip); a no-change sync stays "
                "a 1-page no-op (incremental stop preserved)",
+               passed=not fails, got={"failures": fails or "none"})
+
+
+# ── §SH137 (0.93.2) — a blank from Runalyze never replaces stored load, never seeds the plan ─────────
+_HEALTH_KEYS = ("hr_avg", "hr_max", "trimp", "aerobic_decoupling_pace", "vo2max", "zone_distribution_hr")
+
+
+def _sh137_payload(aid, date_iso, trimp, **extra):
+    """A Runalyze-shaped activity payload with the heart-rate fields the consent gate removes."""
+    p = {"id": aid, "date_time": date_iso + "T07:00:00", "sport": {"id": 1, "name": S.RUNNING_SPORT},
+         "distance": 10.0 + (aid % 5), "duration": 3000 + 20 * (aid % 7), "created_at": 1600000000,
+         "hr_avg": 150, "hr_max": 172, "trimp": trimp, "aerobic_decoupling_pace": 3.2, "vo2max": 51.0,
+         "zone_distribution_hr": {"z2": 60, "z3": 40}}
+    p.update(extra)
+    return p
+
+
+def _sh137_fixture(n=70, today=None):
+    """n days of varied TRIMP through yesterday and a Runalyze-like snapshot row per day (the engine's
+    own state, rounded to integers). Returns (db, today, days, payloads)."""
+    import sqlite3 as _sq
+    from datetime import timedelta as _td
+    today = today or S.datetime.now().date()
+    m = _sq.connect(":memory:"); m.row_factory = _sq.Row; m.executescript(S.SCHEMA)
+    days, payloads = [today - _td(days=k) for k in range(n, 0, -1)], []
+    for i, d in enumerate(days):
+        if i % 4 == 3:
+            continue                                            # a rest day
+        p = _sh137_payload(i + 1, d.isoformat(), float(30 + (i * 13) % 50))
+        payloads.append(p)
+        S.upsert_activity(m, p)
+    own = E._own_load_state(E.daily_trimp_series(m), today - _td(days=1))
+    for d in days:
+        c, a = own[d.isoformat()]
+        m.execute("INSERT INTO shape_snapshots(snapshot_date,captured_at,effective_vo2max,fitness,fatigue) "
+                  "VALUES(?,?,?,?,?)", (d.isoformat(), d.isoformat() + "T23:59:00+00:00", 50.0, round(c), round(a)))
+    m.commit()
+    return m, today, days, payloads
+
+
+def _stc_sync_keeps_stored_health():
+    """§SH137 — a payload that comes back WITHOUT heart rate (the consent gate removes the keys, it does
+    not zero them) must not replace the stored heart rate, TRIMP or derived fields. (a) a withheld
+    payload leaves columns and raw as stored and counts health_kept/health_withheld, not refreshed;
+    (b) the same sync again is not an upsert at all; (c) withheld + a real change (distance) converges
+    the change and keeps the health; (d) on a page that carries heart rate a run whose heart rate was
+    removed upstream converges, and a field removed upstream (d2) is not carried over;
+    (e) an edit-down that carries heart rate still converges; (f) a new run without heart rate is listed
+    in new_without_hr. ANTI-VACUITY — with `_keep_stored_health` patched to the identity, (a) blanks the
+    stored TRIMP, so the fixture does reach the path this det guards."""
+    import sqlite3 as _sq, json
+    saved = vars(S).get("fetch_activities_page")
+    saved_keep = vars(S).get("_keep_stored_health")
+    fails = []
+
+    def fresh():
+        m = _sq.connect(":memory:"); m.row_factory = _sq.Row; m.executescript(S.SCHEMA)
+        vars(S)["fetch_activities_page"] = lambda page=1: [dict(full)] if page == 1 else []
+        S.sync_activities(m)
+        return m
+
+    def serve(*items):
+        vars(S)["fetch_activities_page"] = lambda page=1: [dict(i) for i in items] if page == 1 else []
+
+    def col(m, c, aid=1):
+        return m.execute(f"SELECT {c} FROM activities WHERE id=?", (aid,)).fetchone()[0]
+    day = S.datetime.now().date().isoformat()
+    full = _sh137_payload(1, day, 78.0)
+    gated = {k: v for k, v in full.items() if k not in _HEALTH_KEYS}
+    try:
+        m = fresh()
+        if col(m, "trimp") != 78.0:
+            fails.append("initial sync did not store the activity")
+        # (a) withheld payload
+        serve(gated)
+        r = S.sync_activities(m)
+        if (r.get("health_kept"), r.get("health_withheld"), r.get("with_hr"), r.get("refreshed")) != (1, 1, 0, 0):
+            fails.append(f"(a) counts: {r}")
+        if (col(m, "hr_avg"), col(m, "hr_max"), col(m, "trimp")) != (150, 172, 78.0):
+            fails.append("(a) a column lost its stored value")
+        if json.loads(col(m, "raw")) != full:
+            fails.append("(a) raw no longer carries the stored health fields")
+        # (b) the same sync again — no upsert (the stamp is a marker an upsert would overwrite)
+        m.execute("UPDATE activities SET synced_at='marker' WHERE id=1"); m.commit()
+        r = S.sync_activities(m)
+        if col(m, "synced_at") != "marker" or r.get("refreshed") != 0:
+            fails.append(f"(b) a second identical withheld sync upserted again: {r}")
+        # (c) withheld + a real change
+        serve({**gated, "distance": 12.5})
+        r = S.sync_activities(m)
+        if col(m, "distance") != 12.5 or json.loads(col(m, "raw")).get("distance") != 12.5:
+            fails.append("(c) the real change (distance) did not converge")
+        if col(m, "trimp") != 78.0 or json.loads(col(m, "raw")).get("vo2max") != 51.0 or r.get("refreshed") != 1:
+            fails.append(f"(c) health lost or accounting off: {r}")
+        # (d) a page that carries heart rate is taken as sent: one run of three whose heart rate was removed
+        # upstream converges (NULL columns, keys gone from raw), and the page is not counted as withheld
+        m.close()
+        p1, p2, p3 = (_sh137_payload(i, day, 40.0 + i) for i in (1, 2, 3))
+        m = _sq.connect(":memory:"); m.row_factory = _sq.Row; m.executescript(S.SCHEMA)
+        serve(p1, p2, p3)
+        S.sync_activities(m)
+        serve(p1, p2, {k: v for k, v in p3.items() if k not in _HEALTH_KEYS})
+        r = S.sync_activities(m)
+        if (col(m, "hr_avg", 3), col(m, "hr_max", 3), col(m, "trimp", 3)) != (None, None, None):
+            fails.append("(d) a heart rate removed upstream on one run did not converge")
+        if any(k in json.loads(col(m, "raw", 3)) for k in _HEALTH_KEYS):
+            fails.append("(d) raw of the converged run still carries health keys")
+        if (r.get("health_withheld"), r.get("with_hr")) != (0, 2):
+            fails.append(f"(d) page accounting: {r}")
+        m.close()
+        # (d2) on a page that carries heart rate, a non-load field removed upstream is gone from raw
+        m = _sq.connect(":memory:"); m.row_factory = _sq.Row; m.executescript(S.SCHEMA)
+        serve({**full, "note": "kept?"})
+        S.sync_activities(m)
+        serve({**full, "trimp": 39.0})
+        S.sync_activities(m)
+        if "note" in json.loads(col(m, "raw")):
+            fails.append("(d2) a field removed upstream was carried over on a page that has heart rate")
+        m.close()
+        m = fresh()
+        # (e) an edit-down carrying heart rate converges
+        serve({**full, "distance": 12.5, "trimp": 39.0})
+        S.sync_activities(m)
+        if col(m, "trimp") != 39.0:
+            fails.append(f"(e) edit-down did not converge: trimp {col(m, 'trimp')}")
+        # (f) a new run without heart rate
+        serve({**full, "distance": 12.5, "trimp": 39.0}, _sh137_payload(2, day, None, hr_avg=None, hr_max=None))
+        r = S.sync_activities(m)
+        if r.get("new_without_hr") != [2] or r.get("added") != 1:
+            fails.append(f"(f) new_without_hr: {r}")
+        m.close()
+        # ANTI-VACUITY — identity merge: the withheld sync must blank the TRIMP
+        vars(S)["_keep_stored_health"] = lambda old, new: (dict(new), [])
+        m = fresh()
+        serve(gated)
+        S.sync_activities(m)
+        if col(m, "trimp") is not None:
+            fails.append("anti-vacuity: with the merge disarmed the withheld sync did not blank the TRIMP — "
+                         "the fixture does not reach the path")
+        m.close()
+    finally:
+        vars(S)["_keep_stored_health"] = saved_keep
+        if saved is not None:
+            vars(S)["fetch_activities_page"] = saved
+    return _st("det", "sync-keeps-stored-health",
+               "a payload without heart rate never replaces the stored heart rate, TRIMP or derived fields; "
+               "a real change still converges; an edit-down with heart rate still converges; the sync "
+               "counts what it kept and lists new runs without heart rate",
+               passed=not fails, got={"failures": fails or "none"})
+
+
+def _stc_shape_blank_withheld():
+    """§SH137 — a zero fitness AND fatigue reading over real local load is what Runalyze returns while it
+    withholds health data. snapshot_shape does not store it (an earlier row of the day stays) and flags
+    the copy it returns; an account with no load still stores its zero rows; a real reading is stored.
+    Also the page flag: `_note_health_gap` opens, keeps `since`, closes with pending runs, clears when
+    they get TRIMP, ignores one withheld payload among heart-rate ones; `api_shape` carries it privately
+    and the public view drops it; a fitness-only reading is stored; the HRV band is withheld while a
+    shape-withheld gap is open."""
+    import sqlite3 as _sq, json
+    fails = []
+    gated = {"effectiveVO2max": 0, "fitness": 0, "fatigue": 0, "acuteChronicWorkloadRatio": 1.0}
+    real = {"effectiveVO2max": 50.0, "fitness": 45.0, "fatigue": 42.0, "acuteChronicWorkloadRatio": 1.0}
+    saved = S.fetch_statistics_current
+    m, today, _, _ = _sh137_fixture(n=10)
+    m.execute("DELETE FROM shape_snapshots"); m.commit()
+    try:
+        S.fetch_statistics_current = lambda: gated
+        out = S.snapshot_shape(m)
+        if not out.get("_withheld") or m.execute("SELECT COUNT(*) FROM shape_snapshots").fetchone()[0] != 0:
+            fails.append(f"a zero reading over real load was stored or not flagged: {out}")
+        if "_withheld" in gated:
+            fails.append("snapshot_shape mutated the upstream payload")
+        S.fetch_statistics_current = lambda: real
+        out = S.snapshot_shape(m)
+        if out.get("_withheld") or m.execute("SELECT fitness FROM shape_snapshots").fetchone()[0] != 45.0:
+            fails.append("a real reading was not stored")
+        S.fetch_statistics_current = lambda: gated
+        S.snapshot_shape(m)
+        if m.execute("SELECT fitness FROM shape_snapshots").fetchone()[0] != 45.0:
+            fails.append("a blank reading replaced the earlier row of the same day")
+        n = _sq.connect(":memory:"); n.row_factory = _sq.Row; n.executescript(S.SCHEMA)
+        out = S.snapshot_shape(n)
+        if out.get("_withheld") or n.execute("SELECT COUNT(*) FROM shape_snapshots").fetchone()[0] != 1:
+            fails.append("an account with no load must still store its zero row")
+        n.close()
+        # a reading with fitness above zero and fatigue at zero is a reading, not the gate's blank
+        m.execute("DELETE FROM shape_snapshots"); m.commit()
+        S.fetch_statistics_current = lambda: {**real, "fitness": 5.0, "fatigue": 0}
+        out = S.snapshot_shape(m)
+        row = m.execute("SELECT fitness, fatigue FROM shape_snapshots").fetchone()
+        if out.get("_withheld") or row is None or row[0] != 5.0:
+            fails.append(f"a reading with fitness > 0 and fatigue 0 was withheld: {out}")
+        m.execute("DELETE FROM shape_snapshots"); m.commit()
+    finally:
+        S.fetch_statistics_current = saved
+    # the HRV band reads as before without a gap, and is withheld while a shape-withheld gap is open
+    h = _sq.connect(":memory:"); h.row_factory = _sq.Row; h.executescript(S.SCHEMA)
+    S.upsert_shape_snapshot(h, today.isoformat(), effective_vo2max=50.0, fitness=45.0, fatigue=42.0,
+                            raw=json.dumps({"hrvBaseline": 40.0, "hrvNormalRange": [35.0, 45.0]}))
+    h.commit()
+    hs = S.hrv_signal(h)
+    if hs.get("state") != "ok" or hs.get("withheld"):
+        fails.append(f"hrv_signal without a gap changed: {hs}")
+    S.set_meta(h, S.HEALTH_GAP_KEY, json.dumps({"open": True, "shape_withheld": True, "pending": []}))
+    hs = S.hrv_signal(h)
+    if hs.get("state") is not None or hs.get("withheld") is not True:
+        fails.append(f"hrv_signal read a stored baseline while the shape reading is withheld: {hs}")
+    S.set_meta(h, S.HEALTH_GAP_KEY, json.dumps({"open": True, "shape_withheld": False, "pending": []}))
+    if S.hrv_signal(h).get("state") != "ok":
+        fails.append("hrv_signal withheld the band on a gap that does not withhold the shape reading")
+    h.close()
+    # the page flag
+    g = sorted(r["id"] for r in m.execute("SELECT id FROM activities WHERE trimp IS NOT NULL").fetchall())[0]
+    m.execute("UPDATE activities SET trimp=NULL WHERE id=?", (g,)); m.commit()
+    gap = {"health_withheld": 1, "with_hr": 0, "health_kept": 3, "new_without_hr": [g]}
+    ok = {"health_withheld": 0, "with_hr": 5, "health_kept": 0, "new_without_hr": []}
+    r1 = S._note_health_gap(m, gap, False, now="T1")
+    r2 = S._note_health_gap(m, gap, False, now="T2")
+    if not (r1 and r1["open"] and r1["pending"] == [g] and r1["runs_kept"] == 3):
+        fails.append(f"open: {r1}")
+    if not (r2 and r2["open"] and r2["since"] == "T1" and r2["last_seen"] == "T2"):
+        fails.append(f"since not kept on a second open call: {r2}")
+    r3 = S._note_health_gap(m, ok, False, now="T3")
+    if not (r3 and r3["open"] is False and r3["pending"] == [g] and r3["since"] == "T1"):
+        fails.append(f"close with a pending run: {r3}")
+    m.execute("UPDATE activities SET trimp=50.0 WHERE id=?", (g,)); m.commit()
+    if S._note_health_gap(m, ok, False, now="T4") is not None or S.get_meta(m, S.HEALTH_GAP_KEY) is not None:
+        fails.append("the record stayed after the pending run got its TRIMP")
+    # a closed gap admits no new run, and a run that never gets a TRIMP is named
+    # HEALTH_GAP_PENDING_DAYS at most once the gap has closed (else the banner never goes away)
+    ids = [r["id"] for r in m.execute("SELECT id FROM activities ORDER BY date ASC, id ASC").fetchall()]
+    early, late = ids[0], ids[-1]
+    m.execute("UPDATE activities SET trimp=NULL WHERE id IN (?,?)", (early, late)); m.commit()
+    S._note_health_gap(m, {**gap, "new_without_hr": [early]}, False, now="T4a")
+    r4 = S._note_health_gap(m, {**ok, "new_without_hr": [late]}, False, now="T4b")
+    if not (r4 and r4["open"] is False and r4["pending"] == [early]):
+        fails.append(f"a run arriving after the gap closed joined the pending list: {r4}")
+    m.execute("UPDATE activities SET date=? WHERE id=?",
+              ((today - S.timedelta(days=S.HEALTH_GAP_PENDING_DAYS + 1)).isoformat(), early)); m.commit()
+    if S._note_health_gap(m, ok, False, now="T4c") is not None:
+        fails.append("a pending run older than HEALTH_GAP_PENDING_DAYS kept the closed record up")
+    m.execute("UPDATE activities SET trimp=50.0 WHERE id IN (?,?)", (early, late)); m.commit()
+    one = {"health_withheld": 1, "with_hr": 4, "health_kept": 1, "new_without_hr": []}
+    if S._note_health_gap(m, one, False, now="T5") is not None:
+        fails.append("one withheld payload among heart-rate ones raised the flag")
+    r6 = S._note_health_gap(m, ok, True, now="T6")
+    if not (r6 and r6["open"] and r6["shape_withheld"]):
+        fails.append(f"a withheld shape reading alone did not open the flag: {r6}")
+    # api_shape + public view
+    saved_ro = S.READONLY
+    try:
+        S.READONLY = False
+        with S.app.test_request_context():
+            prev_db = getattr(S.g, "_db", None)         # an outer app context shares `g` — put its handle back
+            S.g._db = m
+            try:
+                body = S.api_shape().get_json()
+            finally:
+                if prev_db is not None:
+                    S.g._db = prev_db
+                else:
+                    S.g.pop("_db", None)
+    finally:
+        S.READONLY = saved_ro
+    hg = body.get("health_gap")
+    if not (hg and hg.get("open") and isinstance(hg.get("pending"), list)):
+        fails.append(f"api_shape private body lacks health_gap: {hg}")
+    if "health_gap" in (S.public_view("shape", body) or {}):
+        fails.append("the public view of shape kept health_gap")
+    m.close()
+    return _st("det", "shape-blank-withheld",
+               "a zero fitness+fatigue reading over real load is not stored; a real one and an account "
+               "with no load are; the health-gap flag opens, keeps its start, closes with pending runs and "
+               "clears; it is private",
+               passed=not fails, got={"failures": fails or "none"})
+
+
+def _stc_seed_blank_rows():
+    """§SEED7 — a blank snapshot row (0/0 or NULL load) is never a seed base and never the VO2max source.
+    Fixture: 70 days of varied TRIMP, snapshot rows = the engine's own state rounded (Runalyze-like),
+    baseline = plan_seed on that. (a) today's row 0/0/VO2 0: same load seed, VO2max from the row before,
+    `vo2_from` set; (b) the window's 3 oldest rows 0/0: the seed is the baseline, never from a blank date,
+    blank_skipped 3; (c) the same with NULL rows; (d) the 16 newest rows before today blank: the seed
+    is the baseline (never below half of it) and never from a blank row; (e) every row before today
+    blank: the engine's own state at yesterday; (f) no row before today: the unchanged fallback."""
+    import sqlite3 as _sq
+    from datetime import timedelta as _td
+    fails = []
+    m0, today, days, _ = _sh137_fixture()
+    yday = (today - _td(days=1)).isoformat()
+    vo2_b, ctl_b, atl_b, meta_b = E.plan_seed(m0, today)
+    if "blank_skipped" in meta_b or "vo2_from" in meta_b or meta_b.get("source") != "reconstruction":
+        fails.append(f"baseline meta is not the plain reconstruction: {meta_b}")
+    snap = m0.execute("SELECT * FROM shape_snapshots").fetchall()
+    cols = [r[1] for r in m0.execute("PRAGMA table_info(shape_snapshots)").fetchall()]
+
+    def copy_db():
+        c = _sq.connect(":memory:"); c.row_factory = _sq.Row; c.executescript(S.SCHEMA)
+        for r in m0.execute("SELECT * FROM activities").fetchall():
+            c.execute("INSERT INTO activities (" + ",".join(r.keys()) + ") VALUES (" + ",".join("?" * len(r.keys())) + ")", tuple(r))
+        for r in snap:
+            c.execute("INSERT INTO shape_snapshots (" + ",".join(cols) + ") VALUES (" + ",".join("?" * len(cols)) + ")", tuple(r))
+        c.commit()
+        return c
+
+    def blank(c, dates, null=False):
+        for d in dates:
+            if null:
+                c.execute("UPDATE shape_snapshots SET fitness=NULL, fatigue=NULL, effective_vo2max=NULL WHERE snapshot_date=?", (d,))
+            else:
+                c.execute("UPDATE shape_snapshots SET fitness=0, fatigue=0, effective_vo2max=0 WHERE snapshot_date=?", (d,))
+        c.commit()
+
+    def same(res, tag, blanks=()):
+        vo2, ctl, atl, meta = res
+        if abs(ctl - ctl_b) > 1e-6 or abs(atl - atl_b) > 1e-6:
+            fails.append(f"{tag}: seed {ctl:.3f}/{atl:.3f}, baseline {ctl_b:.3f}/{atl_b:.3f} ({meta})")
+        if meta.get("from") in blanks:
+            fails.append(f"{tag}: seeded from a blank row {meta.get('from')}")
+        return meta
+    # (a) today's row is blank
+    c = copy_db()
+    c.execute("INSERT INTO shape_snapshots(snapshot_date,captured_at,effective_vo2max,fitness,fatigue) VALUES(?,?,0,0,0)",
+              (today.isoformat(), today.isoformat() + "T22:30:00+00:00")); c.commit()
+    res = E.plan_seed(c, today)
+    meta = same(res, "(a)")
+    if res[0] != vo2_b or meta.get("vo2_from") != yday:
+        fails.append(f"(a) vo2 {res[0]} from {meta.get('vo2_from')}, want {vo2_b} from {yday}")
+    c.close()
+    # (b) the window's 3 oldest rows are blank (0/0), (c) the same with NULL
+    for tag, null in (("(b)", False), ("(c)", True)):
+        c = copy_db()
+        bl = [d.isoformat() for d in days[-14:-11]]
+        blank(c, bl, null)
+        res = E.plan_seed(c, today)
+        meta = same(res, tag, bl)
+        if meta.get("blank_skipped") != 3:
+            fails.append(f"{tag} blank_skipped {meta.get('blank_skipped')}, want 3")
+        c.close()
+    # (d) the 16 newest rows before today are blank
+    c = copy_db()
+    bl = [d.isoformat() for d in days[-16:]]
+    blank(c, bl)
+    res = E.plan_seed(c, today)
+    meta = same(res, "(d)", bl)
+    if res[1] < 0.5 * ctl_b or res[2] < 0.5 * atl_b:
+        fails.append(f"(d) seed fell below half the baseline: {res[1]:.2f}/{res[2]:.2f}")
+    c.close()
+    # (e) every row before today is blank
+    c = copy_db()
+    blank(c, [d.isoformat() for d in days])
+    res = E.plan_seed(c, today)
+    meta = same(res, "(e)")
+    if (meta.get("blank_skipped") != len(days) or meta.get("source") != "reconstruction"
+            or "no load reading" not in (meta.get("fallback") or "") or meta.get("from") != yday):
+        fails.append(f"(e) meta: {meta}")
+    c.close()
+    # (g) the eVO2max look-back is bounded by SEED_STALE_LOOKBACK_DAYS: real load but a VO2max of 0 on the
+    # newest rows for longer than the bound leaves the newest row's value and no vo2_from (§VO2SEED decides);
+    # within the bound the older positive value is taken and named
+    c = copy_db()
+    c.execute("UPDATE shape_snapshots SET effective_vo2max=0 WHERE snapshot_date >= ?",
+              (days[-(E.SEED_STALE_LOOKBACK_DAYS + 6)].isoformat(),)); c.commit()
+    vo2, ctl, atl, meta = E.plan_seed(c, today)
+    if vo2 != 0 or "vo2_from" in meta:
+        fails.append(f"(g) a VO2max older than the look-back bound was taken: {vo2} {meta.get('vo2_from')}")
+    c.close()
+    c = copy_db()
+    c.execute("UPDATE shape_snapshots SET effective_vo2max=0 WHERE snapshot_date >= ?",
+              (days[-5].isoformat(),)); c.commit()
+    vo2, ctl, atl, meta = E.plan_seed(c, today)
+    if vo2 != vo2_b or meta.get("vo2_from") != days[-6].isoformat():
+        fails.append(f"(g) within the bound: vo2 {vo2} from {meta.get('vo2_from')}, want {vo2_b} from {days[-6]}")
+    c.close()
+    # (f) no row before today at all: the unchanged fallback
+    c = copy_db()
+    c.execute("DELETE FROM shape_snapshots")
+    c.execute("INSERT INTO shape_snapshots(snapshot_date,captured_at,effective_vo2max,fitness,fatigue) VALUES(?,?,44.0,30,25)",
+              (today.isoformat(), today.isoformat() + "T22:30:00+00:00")); c.commit()
+    vo2, ctl, atl, meta = E.plan_seed(c, today)
+    if ((vo2, ctl, atl) != (44.0, 30, 25) or not (meta.get("fallback") or "").startswith("no snapshot before today")
+            or "blank_skipped" in meta):
+        fails.append(f"(f) fallback changed: {(vo2, ctl, atl)} {meta}")
+    c.close(); m0.close()
+    return _st("det", "seed-blank-rows",
+               "a blank snapshot row (0/0 or NULL) is never a seed base: the window reaches past it, the "
+               "VO2max comes from the newest real reading, and a history with no readings seeds from the "
+               "engine's own state; the no-snapshot-before-today fallback is unchanged",
+               passed=not fails, got={"failures": fails or "none"})
+
+
+def _stc_consent_gap_replay():
+    """§SH137 — the consent-gap replay end to end on a fixture: the baseline seed; then a sync whose payloads
+    are the stored ones minus every health key, plus a run uploaded DURING the gap, and a gated statistics
+    reading; the seed is then byte-for-byte the baseline, the page flag is open and names the new run as
+    pending; a later sync whose payload carries its TRIMP clears the flag. `run_sync` itself writes the
+    flag (temp-file DB, the network fetches mocked)."""
+    import sqlite3 as _sq, json, os, tempfile
+    fails = []
+    m, today, days, payloads = _sh137_fixture()
+    base = E.plan_seed(m, today)
+    saved = vars(S).get("fetch_activities_page")
+    saved_stat = S.fetch_statistics_current
+    gated_items = [{k: v for k, v in p.items() if k not in _HEALTH_KEYS} for p in payloads]
+    new_id = 90001
+    during = {k: v for k, v in _sh137_payload(new_id, today.isoformat(), 55.0).items() if k not in _HEALTH_KEYS}
+    gated_stats = {"effectiveVO2max": 0, "fitness": 0, "fatigue": 0, "acuteChronicWorkloadRatio": 1.0}
+    try:
+        vars(S)["fetch_activities_page"] = lambda page=1: [dict(i) for i in [during] + gated_items] if page == 1 else []
+        S.fetch_statistics_current = lambda: gated_stats
+        act = S.sync_activities(m)
+        shape = S.snapshot_shape(m)
+    finally:
+        S.fetch_statistics_current = saved_stat
+        if saved is not None:
+            vars(S)["fetch_activities_page"] = saved
+    if m.execute("SELECT COUNT(*) FROM activities WHERE trimp IS NULL AND id != ?", (new_id,)).fetchone()[0] != 0:
+        fails.append("the replayed sync blanked a stored TRIMP")
+    if not shape.get("_withheld") or m.execute("SELECT COUNT(*) FROM shape_snapshots WHERE snapshot_date=?",
+                                               (today.isoformat(),)).fetchone()[0] != 0:
+        fails.append("the gated reading was stored")
+    after = E.plan_seed(m, today)
+    if after[:3] != base[:3]:
+        fails.append(f"seed moved: {after[:3]} vs baseline {base[:3]}")
+    rec = S._note_health_gap(m, act, bool(shape.get("_withheld")))
+    if not (rec and rec["open"]) or rec.get("pending") != [new_id]:
+        fails.append(f"the page flag is not open with the run from the gap pending: {rec} (sync {act})")
+    # a later sync: the run's payload now carries its TRIMP
+    full_new = _sh137_payload(new_id, today.isoformat(), 55.0)
+    try:
+        vars(S)["fetch_activities_page"] = lambda page=1: [dict(i) for i in [full_new] + payloads] if page == 1 else []
+        act2 = S.sync_activities(m)
+    finally:
+        if saved is not None:
+            vars(S)["fetch_activities_page"] = saved
+    if S._note_health_gap(m, act2, False) is not None or S.get_meta(m, S.HEALTH_GAP_KEY) is not None:
+        fails.append(f"the flag did not clear once the run carried its TRIMP: {act2}")
+    # run_sync writes the flag: a temp-file DB, every outside call mocked, every patched global restored
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "gap.db")
+        fx, _, _, fx_payloads = _sh137_fixture()
+        disk = _sq.connect(path); fx.backup(disk); disk.close(); fx.close()
+        gated_fx = [{k: v for k, v in p.items() if k not in _HEALTH_KEYS} for p in fx_payloads]
+        names = ("DB_PATH", "fetch_activities_page", "fetch_statistics_current", "sync_health_metrics",
+                 "classify_recent", "READONLY")
+        keep = {k: vars(S)[k] for k in names}
+        try:
+            vars(S).update(DB_PATH=path, READONLY=False, sync_health_metrics=lambda *a, **k: None,
+                           classify_recent=lambda *a, **k: None, fetch_statistics_current=lambda: gated_stats,
+                           fetch_activities_page=lambda page=1: [dict(i) for i in gated_fx] if page == 1 else [])
+            res = S.run_sync()
+        finally:
+            vars(S).update(keep)
+        chk = _sq.connect(path); chk.row_factory = _sq.Row
+        try:
+            grec = json.loads(S.get_meta(chk, S.HEALTH_GAP_KEY) or "null")
+        finally:
+            chk.close()
+        if not (res.get("ok") and grec and grec.get("open")):
+            fails.append(f"run_sync did not write the open flag: {grec} ({res.get('ok')})")
+    m.close()
+    return _st("det", "consent-gap-replay",
+               "a sync of payloads without heart rate plus a gated statistics reading leaves the plan seed "
+               "exactly where it was and opens the page flag, naming a run uploaded during the gap until "
+               "it carries TRIMP; run_sync writes the flag",
                passed=not fails, got={"failures": fails or "none"})
 
 
@@ -24527,7 +25325,7 @@ def run_server_selftest(db, categories=None):
 
 
 def _run_server_selftest(db, categories=None):
-    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
+    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_raceday_render(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
                  lambda: _stc_rebase_anchor(), lambda: _stc_unplanned_log(), lambda: _stc_prescribed_restore(), lambda: _stc_log_phases(),
                  lambda: _stc_within_week(), lambda: _stc_lived_days_pinned(db), lambda: _stc_rd_double_count(), lambda: _stc_straddle_intent(), lambda: _stc_intent_bar(), lambda: _stc_week_role(), lambda: _stc_long_run_phase_cap(), lambda: _stc_forecast_decomposition(), lambda: _stc_readiness_session_aware(), lambda: _stc_efficiency(), lambda: _stc_readiness_provenance(),
                  lambda: _stc_straddle_long(), lambda: _stc_long_run_held(), lambda: _stc_week_mean_roll_invariant(), lambda: _stc_straddle_regen_day(), lambda: _stc_monday_load_same_plan(), lambda: _stc_chronic_ran_over(), lambda: _stc_straddle_race(), lambda: _stc_straddle_monday_lay(), lambda: _stc_lay_within_ceiling(), lambda: _stc_straddle_intent_anchor(), lambda: _stc_straddle_deload_invariant(), lambda: _stc_straddle_pull(), lambda: _stc_pulled_deload_replay(), lambda: _stc_seed_own_state(), lambda: _stc_chain_precision(), lambda: _stc_regen_follow_rounding(), lambda: _stc_phase_handover_windows(), lambda: _stc_day_share(), lambda: _stc_long_share_base(), lambda: _stc_session_step(),
@@ -24547,7 +25345,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_csrf_origin_ipv6(),
                  lambda: _stc_chain_drift(), lambda: _stc_goal_moved(),
                  lambda: _stc_ctl_forecast_bias(), lambda: _stc_multi_a_plan(), lambda: _stc_chain_recovery(),
-                 lambda: _stc_chain_finish_time(), lambda: _stc_plandrift_race(),
+                 lambda: _stc_chain_finish_time(), lambda: _stc_plandrift_race(), lambda: _stc_plandrift_run_race(),
                  lambda: _stc_latest_running(), lambda: _stc_run_family(),
                  lambda: _stc_lthr(), lambda: _stc_lthr_manual(), lambda: _stc_zones(),
                  lambda: _stc_hr_zones(), lambda: _stc_pace_hr_coherence(),
@@ -24574,6 +25372,8 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_cross_phase_freeze_integration(),
                  lambda: _stc_feasibility_floor(),
                  lambda: _stc_rebase_runway_clamp(), lambda: _stc_sync_refresh(),
+                 lambda: _stc_sync_keeps_stored_health(), lambda: _stc_shape_blank_withheld(),
+                 lambda: _stc_seed_blank_rows(), lambda: _stc_consent_gap_replay(),
                  lambda: _stc_block_generator(), lambda: _stc_base_phase(),
                  lambda: _stc_caution_baseline(), lambda: _stc_ramp_rate(),
                  lambda: _stc_soft_ctl_floor(), lambda: _stc_prog_floor(),
@@ -24611,7 +25411,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_abuse_limits(), lambda: _stc_public_activity_gate(),
                  lambda: _stc_plan_generate_dedupe(), lambda: _stc_demo_track(), lambda: _stc_demo_route(), lambda: _stc_demo_past_builds(), lambda: _stc_csp_worker(), lambda: _stc_public_allowlist(), lambda: _stc_public_view_coverage(db), lambda: _stc_public_view_coverage_all(db), lambda: _stc_runtime_config(),
                  lambda: _stc_api_validation(db), lambda: _stc_objective_dedupe(db),
-                 lambda: _stc_objective_restore(db), lambda: _stc_objective_time(db), lambda: _stc_availability_restore(db),
+                 lambda: _stc_objective_restore(db), lambda: _stc_objective_time(db), lambda: _stc_objective_raceday(db), lambda: _stc_availability_restore(db),
                  lambda: _stc_card_truth(db), lambda: _stc_plan_structure(db),
                  lambda: _stc_snapshot_payload_guard(), lambda: _stc_readiness_floor(db),
                  lambda: _stc_readiness_deterministic_halt(db), lambda: _stc_checkin_stop(), lambda: _stc_medical_track(db),
@@ -27056,6 +27856,65 @@ def _stc_zoned_instant():
                got={"violations": fails or "none"})
 
 
+def _stc_raceday_render():
+    """SH-11 — `rdRender(text)` in static/app.js: escape first, then mark up. Run in node over the
+    function sliced out of the source (with `esc`). Skipped where node is absent.
+      - a raw tag comes out escaped: no `<img`, and no `onerror=` inside a tag
+      - `**<b>x</b>**` is bold around escaped text
+      - `#`, `##`, `-` lines give h2, h3 and one ul with two li
+      - a pipe table with a `|---|---|` separator has one thead row of th and tbody rows of td inside
+        rd-tablewrap; without a separator there is no thead
+      - two lines, a blank line, one line give two p, the first with a br"""
+    import re, shutil, subprocess
+    node = shutil.which("node")
+    if not node:
+        return _st("det", "raceday-render", "SH-11 — the race-day plan renderer (skipped: no node)", passed=None,
+                   expect="run where node is installed", got={"node": "absent"})
+    path = S.Path(S.__file__).resolve().parent / "static" / "app.js"
+    js = ('const src=require("fs").readFileSync(process.argv[1],"utf8");'
+          'const e0=src.indexOf("const esc ="),e1=src.indexOf("\\n",e0);'
+          'const a=src.indexOf("function rdRender"),b=src.indexOf("function rdPage");'
+          'if(e0<0||a<0||b<a) throw new Error("slice markers not found");'
+          'eval(src.slice(e0,e1)+"\\n"+src.slice(a,b)+";globalThis.r=rdRender");'
+          'const o={xss:r("<img src=x onerror=alert(1)>"),bold:r("**<b>x</b>**"),'
+          'blocks:r("# A\\n## B\\n- c\\n- d"),'
+          'table:r("|h1|h2|\\n|---|---|\\n|a|b|\\n|c|d|"),nosep:r("|a|b|\\n|c|d|"),'
+          'paras:r("one\\ntwo\\n\\nthree")};'
+          'console.log(JSON.stringify(o))')
+    fails, o = [], {}
+    try:
+        r = subprocess.run([node, "-e", js, str(path)], capture_output=True, text=True, timeout=60)
+        o = S.json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+        if not o:
+            fails.append(f"node did not answer: {r.stderr[-300:]}")
+    except Exception as ex:
+        fails.append(f"{type(ex).__name__}: {ex}")
+    if o:
+        x = o["xss"]
+        if "&lt;img" not in x or "<img" in x or re.search(r"<[^>]*onerror=", x):
+            fails.append(f"a raw tag was not escaped: {x!r}")
+        if o["bold"] != "<p><strong>&lt;b&gt;x&lt;/b&gt;</strong></p>":
+            fails.append(f"bold over a tag: {o['bold']!r}")
+        bl = o["blocks"]
+        if "<h2>A</h2>" not in bl or "<h3>B</h3>" not in bl or bl.count("<ul>") != 1 or bl.count("<li>") != 2:
+            fails.append(f"headings and list: {bl!r}")
+        t = o["table"]
+        if (t.count("<thead>") != 1 or t.count("<th>") != 2 or t.count("<tbody>") != 1 or t.count("<td>") != 4
+                or "rd-tablewrap" not in t or t.count("<tr>") != 3):
+            fails.append(f"table with a separator: {t!r}")
+        n = o["nosep"]
+        if "<thead>" in n or n.count("<td>") != 4 or "rd-tablewrap" not in n:
+            fails.append(f"table without a separator: {n!r}")
+        p = o["paras"]
+        if p.count("<p>") != 2 or "<p>one<br>two</p>" not in p or "<p>three</p>" not in p:
+            fails.append(f"paragraphs: {p!r}")
+    return _st("det", "raceday-render",
+               "SH-11 — the race-day plan renderer escapes first, then marks up headings, lists, pipe "
+               "tables and bold; no raw HTML, links or attributes come out of the text",
+               passed=not fails, expect="see docstring",
+               got={"violations": fails or "none"})
+
+
 def _stc_music_follow():
     """§BEAT7 (0.66.0) — what the legs and the ledger feed the picker. (a) `follow_row_score`: a
     followed song scores 1, a break costs 1 (capped), a dip half (capped); (b) `follow_scores` is the
@@ -27806,10 +28665,14 @@ def _stc_seed_tainted():
     want = (E._ewma_step(one[0], 0.0, E.TAU_CTL), E._ewma_step(one[1], 0.0, E.TAU_ATL))
     if meta.get("from") != d2 or meta.get("bridged_days") != 2 or meta.get("tainted_skipped") != 2 or not near((ctl, atl), want):
         fails.append(f"(c) a persisting doubled row must stay skipped: {ctl:.2f}/{atl:.2f} {meta}, want {want[0]:.2f}/{want[1]:.2f} from {d2}")
-    # (d) a row without a load reading is adopted as it stands (nothing to compare)
+    # (d) a row without a load reading is adopted by the walk itself (nothing to compare), but §SEED7
+    # keeps such rows out of the window: plan_seed treats it as a missing day and bridges it
+    nul = {"snapshot_date": d1, "fitness": None, "fatigue": None}
+    if E._seed_walk([{"snapshot_date": d2, "fitness": 75.0, "fatigue": 74.0}, nul], 0, {})[0] is not nul:
+        fails.append("(d) the walk no longer adopts a row without a reading")
     vo2, ctl, atl, meta = E.plan_seed(mk([(d2, 75.0, 74.0), (d1, None, None)], [(d1, RUN)]), today)
-    if meta.get("from") != d1 or meta.get("tainted_skipped") != 0:
-        fails.append(f"(d) a row without a reading must be adopted, not judged: {meta}")
+    if meta.get("from") != d2 or meta.get("bridged_days") != 1 or meta.get("blank_skipped") != 1 or meta.get("tainted_skipped") != 0:
+        fails.append(f"(d) a row without a reading must be passed over and bridged: {meta}")
     # (e) anti-vacuity — widen the tolerance past the residual and the doubled row seeds
     keep = E.SEED_TAINT_TOL
     try:

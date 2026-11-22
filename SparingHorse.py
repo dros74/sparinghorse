@@ -1444,7 +1444,9 @@ CREATE TABLE IF NOT EXISTS objectives (
     resolved_at TEXT,                -- §RL: when resolve_passed_races settled it
     removed_at  TEXT,                -- §OBJ3: when remove took it off the calendar (NULL once put back)
     start_time  TEXT,                -- §GUN: HH:MM local gun time (optional; NULL counts to midnight)
-    start_tz    TEXT                 -- SH-64: IANA zone the gun time is in (optional; NULL = the viewer's own)
+    start_tz    TEXT,                -- SH-64: IANA zone the gun time is in (optional; NULL = the viewer's own)
+    raceday     TEXT,                -- SH-11: the race-day plan text (light markup); NULL = none; private only
+    raceday_at  TEXT                 -- SH-11: ISO stamp of the plan's last save
 );
 
 -- Versioned training plans. Each generation is a new row → diff-able history (§4).
@@ -1745,6 +1747,12 @@ def init_db():
     # race's clock, not the viewer's. NULL = the old semantics (the viewer's own zone).
     if "start_tz" not in ocols:
         db.execute("ALTER TABLE objectives ADD COLUMN start_tz TEXT")
+    # SH-11 migration: `raceday` — the athlete's race-day plan (display-only text) — and `raceday_at`,
+    # the stamp of its last save. NULL = no plan.
+    if "raceday" not in ocols:
+        db.execute("ALTER TABLE objectives ADD COLUMN raceday TEXT")
+    if "raceday_at" not in ocols:
+        db.execute("ALTER TABLE objectives ADD COLUMN raceday_at TEXT")
     # SH-49 migration: the same stamp on away windows, so ✕ gets a 24 h put-back like a race.
     avcols = {r["name"] for r in db.execute("PRAGMA table_info(availability)").fetchall()}
     if "removed_at" not in avcols:
@@ -3975,6 +3983,29 @@ def upsert_activity(db, a):
     )
 
 
+# §SH137 (0.93.2) — the activity fields that carry heart-rate load. While Runalyze withholds health
+# data until a consent is renewed, a payload comes back with every one of them (and the zone and
+# decoupling blocks derived from heart rate) ABSENT, not zero. A refresh that stored such a payload
+# blanked the local daily TRIMP and, through it, the seed of every plan. The gate's signature is a
+# whole PAGE on which no payload carries heart rate, over stored copies that had it. A page that
+# carries heart rate is taken as Runalyze sends it, so a heart rate removed upstream on one run
+# still converges.
+ACT_LOAD_KEYS = ("hr_avg", "hr_max", "trimp")
+
+
+def _keep_stored_health(old, new):
+    """(merged, kept_keys) — `new` with every stored non-null key it lacks (absent or None) carried
+    over from `old`: the gate removes keys, they are not enumerable here. Called only for a page the
+    gate has blanked. Pure: both inputs are left as they are."""
+    old = old if isinstance(old, dict) else {}
+    merged, kept = dict(new), []
+    for k in old:
+        if old[k] is not None and new.get(k) is None:
+            merged[k] = old[k]
+            kept.append(k)
+    return merged, kept
+
+
 def sync_activities(db, max_pages=60, backfill=False):
     """Pull activities into the owned local copy. Two modes:
     - incremental (default): walk newest-first, stop at the first page that adds nothing new
@@ -3984,12 +4015,19 @@ def sync_activities(db, max_pages=60, backfill=False):
       incremental stop-condition would otherwise never reach the older history.
     Already-synced rows whose upstream content CHANGED are refreshed in place (§DB1 MED-1) so an
     edit-down on Runalyze converges instead of leaving stale-high load; this never counts as 'new',
-    so the incremental stop is unchanged."""
+    so the incremental stop is unchanged. A page on which no payload carries heart rate, over stored
+    copies that had it, is the consent gate's signature: those refreshes never erase the stored
+    heart rate, TRIMP or derived fields (`_keep_stored_health`). A page that carries heart rate is
+    taken as sent. The counts say what happened: health_kept (payloads with a carried key),
+    health_withheld (payloads on a blanked page whose stored copy had heart rate), with_hr (fetched
+    payloads carrying heart rate), new_without_hr (ids of new activities with none)."""
     existing = {r["id"]: r["raw"] for r in db.execute("SELECT id, raw FROM activities").fetchall()}
     known = set(existing)
     added = 0
     refreshed = 0
     pages = 0
+    health_kept = health_withheld = with_hr = 0
+    new_without_hr = []
     for page in range(1, max_pages + 1):
         if page > 1:
             time.sleep(PAGE_DELAY)  # WAF politeness
@@ -3998,12 +4036,17 @@ def sync_activities(db, max_pages=60, backfill=False):
         if not items:  # past the last page → done
             break
         new_here = 0
-        for a in items:
+        carries = [any(a.get(k) is not None for k in ACT_LOAD_KEYS) for a in items]
+        with_hr += sum(carries)
+        page_hr = any(carries)
+        for a, has_hr in zip(items, carries):
             aid = a.get("id")
             if aid not in known:
                 upsert_activity(db, a)
                 known.add(aid)
                 new_here += 1
+                if not has_hr:
+                    new_without_hr.append(aid)
             elif json.dumps(a, separators=(",", ":")) != existing.get(aid):
                 # §DB1 MED-1 — an already-synced activity changed upstream (e.g. Runalyze recomputed
                 # TRIMP, or the athlete cropped an over-long run → load edited DOWN). The old code SKIPPED
@@ -4011,6 +4054,17 @@ def sync_activities(db, max_pages=60, backfill=False):
                 # converges. NOT counted as new (new_here untouched), so the incremental stop-condition
                 # below is preserved: recent edits (page 1, always fetched) converge on the next sync;
                 # older ones on a full backfill (which walks every page anyway).
+                if not page_hr:
+                    try:
+                        old = json.loads(existing.get(aid) or "{}")
+                    except (TypeError, ValueError):
+                        old = {}
+                    if any(old.get(k) is not None for k in ACT_LOAD_KEYS):
+                        health_withheld += 1
+                        a, kept = _keep_stored_health(old, a)
+                        health_kept += 1 if kept else 0
+                        if a == old:
+                            continue    # nothing real changed: only the withheld health fields differ
                 upsert_activity(db, a)
                 existing[aid] = json.dumps(a, separators=(",", ":"))
                 refreshed += 1
@@ -4018,7 +4072,9 @@ def sync_activities(db, max_pages=60, backfill=False):
         added += new_here
         if new_here == 0 and not backfill:
             break  # caught up (incremental only; backfill keeps going to the end)
-    return {"added": added, "refreshed": refreshed, "pages_fetched": pages}
+    return {"added": added, "refreshed": refreshed, "pages_fetched": pages,
+            "health_kept": health_kept, "health_withheld": health_withheld,
+            "with_hr": with_hr, "new_without_hr": new_without_hr}
 
 
 # Single source of the shape_snapshots column contract — shared by the live API capture
@@ -4048,10 +4104,21 @@ def upsert_shape_snapshot(db, snapshot_date, *, effective_vo2max=None, effective
          hrv_baseline, raw))
 
 
+SNAPSHOT_BLANK_MIN_CTL = 1.0   # §SH137 — own CTL at/above this makes a zero fitness+fatigue reading a blank, not a fact
+
+
 def snapshot_shape(db):
-    """Append today's 'current shape' (one row per day; replace if re-run same day)."""
+    """Append today's 'current shape' (one row per day; replace if re-run same day).
+    §SH137 (0.93.2) — a reading of zero fitness AND zero fatigue over real local load is what Runalyze
+    returns while it withholds health data; storing it would make the blank the newest row. It is not
+    stored (an earlier row of the same day stays) and the returned copy carries `_withheld: True`. An
+    account with no load at all still stores its zero rows."""
     s = fetch_statistics_current()
     today = datetime.now().strftime("%Y-%m-%d")
+    if not s.get("fitness") and not s.get("fatigue"):
+        hist = reconstruct_history(db, end=today)
+        if (hist[-1]["ctl"] if hist else 0.0) >= SNAPSHOT_BLANK_MIN_CTL:
+            return {**s, "_withheld": True}
     upsert_shape_snapshot(
         db, today,
         effective_vo2max=s.get("effectiveVO2max"), effective_vo2max_progress=s.get("effectiveVO2maxProgress"),
@@ -4060,6 +4127,53 @@ def snapshot_shape(db):
         marathon_shape=s.get("marathonShape"), hrv_baseline=s.get("hrvBaseline"),
         raw=json.dumps(s, separators=(",", ":")))   # §DIR-3: monotonyValue / trainingStrain not lifted
     return s
+
+
+HEALTH_GAP_KEY = "runalyze:health_gap"
+HEALTH_GAP_PENDING_DAYS = 14   # §SH137 — once the gap has closed, a run still without TRIMP is named this many days at most
+
+
+def _note_health_gap(db, act, shape_withheld, now=None):
+    """§SH137 — keep the record the page reads to say that Runalyze is withholding heart rate. A gap is
+    open while a sync saw the gate's signature: no fetched payload carries heart rate and one whose
+    stored copy had it came back without, or the shape reading came back blank. A single run whose
+    heart rate was removed upstream is not a gap. `pending` lists runs that arrived WHILE the gap was
+    open without heart rate and still have no TRIMP; it outlives the gap until Runalyze fills them in,
+    and after the gap has closed a run is named for HEALTH_GAP_PENDING_DAYS at most (one recorded
+    without heart rate never gets a TRIMP, and the banner must not stay up for it).
+    Returns the record written, or None when nothing is open or pending (the key is deleted)."""
+    now = now or _now_iso()
+    try:
+        prev = json.loads(get_meta(db, HEALTH_GAP_KEY) or "null")
+    except ValueError:
+        prev = None
+    prev = prev if isinstance(prev, dict) else None
+    gap_now = ((act.get("health_withheld", 0) >= 1 and act.get("with_hr", 0) == 0)
+               or bool(shape_withheld))
+    pending = set(prev.get("pending") or []) if prev else set()
+    if gap_now:
+        pending |= set(act.get("new_without_hr") or [])
+    if pending:
+        ids = sorted(pending, key=str)
+        sql = f"SELECT id FROM activities WHERE id IN ({','.join('?' * len(ids))}) AND trimp IS NULL"
+        args = list(ids)
+        if not gap_now:
+            sql += " AND date >= ?"
+            args.append((datetime.now().date() - timedelta(days=HEALTH_GAP_PENDING_DAYS)).isoformat())
+        pending = {r["id"] for r in db.execute(sql, args).fetchall()}
+    pending = sorted(pending, key=str)
+    if gap_now:
+        rec = {"open": True, "since": prev["since"] if prev and prev.get("open") else now,
+               "last_seen": now, "runs_kept": act.get("health_kept", 0),
+               "shape_withheld": bool(shape_withheld), "pending": pending}
+    elif pending:
+        rec = {"open": False, "since": (prev or {}).get("since"), "last_seen": (prev or {}).get("last_seen"),
+               "runs_kept": 0, "shape_withheld": False, "pending": pending}
+    else:
+        db.execute("DELETE FROM meta WHERE key = ?", (HEALTH_GAP_KEY,))
+        return None
+    set_meta(db, HEALTH_GAP_KEY, json.dumps(rec, separators=(",", ":")))
+    return rec
 
 
 # Watch-recorded daily metrics → health_markers. marker key -> (MCP trend tool, item value field).
@@ -4199,7 +4313,11 @@ def run_sync(backfill=False):
     db = connect_db()
     try:
         act = sync_activities(db, backfill=backfill)
-        snapshot_shape(db)
+        shape = snapshot_shape(db)
+        try:                                    # §SH137 — the page's heart-rate-gap flag; never fail the sync
+            _note_health_gap(db, act, bool(shape.get("_withheld")))
+        except Exception as e:
+            print(f"[sync] health-gap flag: {e}")
         try:                                    # watch metrics are a nice-to-have — never fail the sync
             health = sync_health_metrics(db, backfill=backfill)
         except Exception:
@@ -7076,6 +7194,14 @@ def hrv_signal(db):
     row = latest_snapshot(db)
     if not row:
         return {"state": None}
+    # §SH137 — while Runalyze's shape reading is withheld the stored baseline predates the gap; it must
+    # not be read as today's (§H7: absence is not a declaration).
+    try:
+        gap = json.loads(get_meta(db, HEALTH_GAP_KEY) or "null")
+    except ValueError:
+        gap = None
+    if isinstance(gap, dict) and gap.get("open") and gap.get("shape_withheld"):
+        return {"state": None, "withheld": True}
     # `raw` is a nullable TEXT column: every sync-written row carries the payload, but a row written
     # by any other path (a fixture, a partial write, an import) can hold NULL — and a bare
     # json.loads(None) raises TypeError out of a READINESS read, i.e. the safety-critical card 500s
@@ -7786,6 +7912,11 @@ def _demo_guard():
                        error="Not editable in the demo: health markers are shown to everyone who "
                              "visits. On your own instance this records a lab value or a body metric "
                              "against a date."), 403
+    if request.method == "POST" and re.fullmatch(r"/api/objectives/\d+/raceday", p):
+        return jsonify(ok=False, demo=True,
+                       error="Not editable in the demo: a race-day plan is shown to everyone who "
+                             "visits. On your own instance this keeps the plan for race day (stages, "
+                             "fuel, notes) beside the race."), 403
     if p == "/api/settings" and request.method == "POST":
         body = request.get_json(silent=True) or {}
         touched = [k for k in DEMO_BLOCKED_SETTINGS if k in body]
@@ -8919,7 +9050,15 @@ _PV_PROJECTOR = {"history": {"date": True, "ctl": True, "atl": True, "tsb": True
 _PV_VO2MAX = {"months": True, "n": True, "points": {"date": True, "vo2max": True}}
 
 _PV_WITHHELD = {
+    "objectives[].raceday", "objectives[].raceday_at",   # SH-11 — the athlete's race-day plan: private only
     "objectives[].default_tz",               # SH-64 — the athlete's own chosen zone: private payloads only; the public row carries just a zone stored on the race
+    "shape.health_gap", "shape.health_gap.open", "shape.health_gap.since", "shape.health_gap.last_seen",
+    "shape.health_gap.runs_kept", "shape.health_gap.shape_withheld", "shape.health_gap.pending",
+    "shape.health_gap.pending[].id", "shape.health_gap.pending[].date", "shape.health_gap.pending[].distance",
+    #                                          — §SH137: whether Runalyze is withholding the athlete's heart
+    #                                          rate, and which runs wait for it: private; publishing is undecided
+    "plan.shape.seed.blank_skipped", "plan.shape.seed.vo2_from",   # §SEED7 — blank snapshot rows passed over, and the
+    #                                          date the eVO2max came from: provenance of the seed, private only
     "plan.seed_now.source", "plan.shape.seed.source",   # §SEED6 provenance of the load seed (own state vs Runalyze's rows),
     "plan.shape.seed.runalyze", "plan.shape.seed.own_gap",   #   and how far apart they were: private only; publishing it is not decided
     "track.races[].p50_hms",                 # §TR — publishing the prediction beside its error
@@ -9132,6 +9271,25 @@ def api_sync():
         _sync_lock.release()
 
 
+def _health_gap_view(db):
+    """The stored heart-rate-gap record with `pending` expanded to {id, date, distance} rows; None when
+    there is no record. Private: `shape.health_gap` is withheld from the public view."""
+    try:
+        rec = json.loads(get_meta(db, HEALTH_GAP_KEY) or "null")
+    except ValueError:
+        return None
+    if not isinstance(rec, dict):
+        return None
+    ids = rec.get("pending") or []
+    rows = []
+    if ids:
+        qs = ",".join("?" * len(ids))
+        rows = [dict(r) for r in db.execute(
+            f"SELECT id, date, distance FROM activities WHERE id IN ({qs}) ORDER BY date ASC, id ASC",
+            ids).fetchall()]
+    return {**rec, "pending": rows}
+
+
 @app.get("/api/shape")
 def api_shape():
     db = get_db()
@@ -9159,6 +9317,7 @@ def api_shape():
         duplicate_count=len(dups),
         duplicates=dup_rows,
         ignored=[dict(r) for r in ignored],
+        health_gap=_health_gap_view(db),
     )
     # §PV — `latest` is a whole snapshot ROW: it carried `raw`, the entire upstream payload (HRV
     # baseline + normal range, easy-TRIMP bands, rest-day counts), out to the public box, and
@@ -9433,6 +9592,24 @@ def _plan_goal_view(p, goal):
     return None
 
 
+def _drift_run_races(db, rows, today):
+    """SH-89 — the A-races already RUN inside the §6s reckoning window that a saved plan carried,
+    newest first, each paired with the headline objective of the LAST plan that carried it (the chain
+    it was run in, so its founding road matches the one the card showed while it was ahead)."""
+    out = []
+    for o in db.execute(
+            "SELECT * FROM objectives WHERE status IN ('upcoming','done','lapsed') AND priority='A' "
+            "AND date<? AND date>=? ORDER BY date DESC",
+            (today.isoformat(), (today - timedelta(weeks=RECKON_WINDOW_WEEKS)).isoformat())).fetchall():
+        o = dict(o)
+        for r in reversed(rows):
+            p = json.loads(r["plan"])
+            if _plan_goal_view(p, o) is not None:
+                out.append((o, p.get("objective") or {}))
+                break
+    return out
+
+
 @app.get("/api/plandrift")
 def api_plandrift():
     """The plan's drift from its founding statement (§6b, visible). Three slow-moving, weekly
@@ -9469,18 +9646,33 @@ def api_plandrift():
     # and the headline (the plan's own objective) stands, as before. A match replaces `obj` outright,
     # so the re-anchor branch below (which only fires when there's NO objective at all) never runs
     # for a selected race: picking a leg already tells us the goal.
-    sel_race = request.args.get("race")
-    if sel_race:
-        _sel = next((c for c in (current.get("chain") or []) if c.get("date") == sel_race), None)
-        if _sel:
-            obj = {"label": _sel.get("label"), "date": _sel.get("date"), "type": _sel.get("type")}
+    # SH-89 — the engine's chain is future-only, so a race run yesterday is no longer a leg. On the
+    # private box a just-run A-race inside the reckoning window is still offered: a `race=` naming it
+    # wins; otherwise the card opens on it while its recovery lasts, unless the athlete picked a race
+    # of the current chain on or after that race's day (`picked`, the day the pick was made).
     today = datetime.now().date()
+    obj = current.get("objective") or {}
+    sel_race = request.args.get("race")
+    _sel = (next((c for c in (current.get("chain") or []) if c.get("date") == sel_race), None)
+            if sel_race else None)
+    run_races = [] if READONLY else _drift_run_races(db, rows, today)
+    run_pick = next((rr for rr in run_races if rr[0]["date"] == sel_race), None) if sel_race else None
+    run_rec = next((rr for rr in run_races if today < _date(rr[0]["date"])
+                    + timedelta(weeks=_recovery_weeks(rr[0].get("type")))), None)
+    picked = request.args.get("picked") or ""
+    kept = bool(run_rec and picked >= run_rec[0]["date"]
+                and (_sel or (sel_race and sel_race == obj.get("date"))))
+    run_view = run_pick or (run_rec if (run_rec and not kept) else None)
+    if run_view:
+        obj = dict(run_view[0])
+    elif _sel:
+        obj = {"label": _sel.get("label"), "date": _sel.get("date"), "type": _sel.get("type")}
     # §6s — the engine drops a race the day after it passes (select_chain is future-only), so a just-run
-    # race no longer rides the current plan. To keep RECKONING it (the honest endgame), re-anchor the
-    # whole scorecard to the most-recent A-race that has passed within the reckoning window — its
-    # founding plans (built while it was ahead) hold the projection we settle against. Only when the
-    # current plan carries NO objective at all: a live FUTURE goal must keep the open score (it wins),
-    # and a race the engine still carries is handled on its own path.
+    # race no longer rides the current plan. To keep RECKONING it, re-anchor the whole scorecard to the
+    # most-recent A-race that has passed within the reckoning window — its founding plans (built while
+    # it was ahead) hold the projection we settle against. This path covers only a plan with no
+    # objective at all; a just-run race while a later goal is ahead is the SH-89 path above, and a
+    # race the engine still carries is handled on its own path.
     if not obj.get("date"):
         past_a = db.execute(
             "SELECT * FROM objectives WHERE status IN ('upcoming','done','lapsed') "   # §RL: resolution (incl. an
@@ -9498,7 +9690,7 @@ def api_plandrift():
     # anchored on the first plan that ever mentioned it (June, an engine since rebuilt), a road the
     # chain never ran on. None for the headline itself, a single-A build, a race-less plan and the
     # §6s reckoning (whose `current` carries no objective).
-    head_goal = current.get("objective") or {}
+    head_goal = (run_view[1] if run_view else current.get("objective")) or {}
     head_goal = head_goal if (goal and head_goal.get("date") and not _same_race(head_goal, goal)) else None
 
     def _this_goal(p):                               # §GM — the race, not the calendar cell it sits on
@@ -9832,7 +10024,13 @@ def api_plandrift():
     # it off today rather than trust a field a selected leg dict never had. `races` lists every leg
     # of the CURRENT plan's own chain, for the UI's selector — empty on a single-A build (nothing to
     # pick between).
+    # SH-89 — run races (oldest first) sit ahead of the chain legs in the switch.
     _chain_now = current.get("chain") or []
+    # A plan saved before the nightly rebuild can still carry yesterday's race as a leg: list it once.
+    _run_dates = {o.get("date") for o, _h in run_races}
+    _race_list = ([{"label": o.get("label"), "date": o.get("date")} for o, _h in reversed(run_races)]
+                  + [{"label": c.get("label"), "date": c.get("date")} for c in _chain_now
+                     if c.get("date") not in _run_dates])
     out = dict(
         ok=True,
         today=today.isoformat(),
@@ -9840,8 +10038,7 @@ def api_plandrift():
                 "versions": len(rows), "is_current": is_current},
         race={"label": obj.get("label"), "date": obj.get("date"),
               "weeks_away": race_weeks},
-        races=([{"label": c.get("label"), "date": c.get("date")} for c in _chain_now]
-               if len(_chain_now) > 1 else []),
+        races=(_race_list if len(_race_list) > 1 else []),
         distance={"initial": init_dist, "current": cur_dist},
         ctl={"initial": init_ctl, "actual": actual_ctl, "current": cur_ctl},
         effort={"initial": init_eff, "actual": actual_eff, "current": cur_eff},
@@ -10018,6 +10215,36 @@ def api_objectives_time(oid):
         start_tz = o["start_tz"]
     db.commit()
     return jsonify(ok=True, start_time=start_time, start_tz=start_tz)
+
+
+@app.post("/api/objectives/<int:oid>/raceday")
+def api_objectives_raceday(oid):
+    """SH-11 — set or clear a race's race-day plan (free text, light markup). DISPLAY-ONLY like /time:
+    no re-periodize, a plain UPDATE and commit. Absent/null/blank `text` clears both columns. Only an
+    `upcoming` race takes an edit; the text stays readable after the race. Private only: the public
+    box refuses every non-GET, and the demo refuses this write in `_demo_guard`."""
+    d = body()
+    text = d.get("text")
+    if text is not None and not isinstance(text, str):
+        return jsonify(ok=False, error="text must be a string (or null to clear)"), 400
+    if text is not None:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+        if len(text) > 20000:
+            return jsonify(ok=False, error="the race-day plan is limited to 20000 characters"), 400
+    if not text:
+        text = None
+    db = get_db()
+    o = db.execute("SELECT status FROM objectives WHERE id=?", (oid,)).fetchone()
+    if o is None:
+        return jsonify(ok=False, error="no such objective"), 404
+    if o["status"] != "upcoming":
+        why = ("it is no longer on the calendar" if o["status"] == "removed" else
+               "its plan is a matter of record")
+        return jsonify(ok=False, error=f"a {o['status']} race takes no plan edit — {why}"), 409
+    stamp = _now_iso() if text is not None else None
+    db.execute("UPDATE objectives SET raceday=?, raceday_at=? WHERE id=?", (text, stamp, oid))
+    db.commit()
+    return jsonify(ok=True, raceday=text, raceday_at=stamp)
 
 
 @app.post("/api/objectives/<int:oid>/remove")
@@ -11353,6 +11580,15 @@ def runs_page():
     if READONLY:
         return redirect("/")
     return _render_app("runs")
+
+
+@app.get("/race")
+def race_page():
+    """SH-11 — the race-day plan page. PRIVATE-ONLY: the plan is withheld from the public payload, so
+    the public container redirects home rather than serving a husk."""
+    if READONLY:
+        return redirect("/")
+    return _render_app("race")
 
 
 # ── The SPA (house terracotta theme + daylight light mode) ───────────────────

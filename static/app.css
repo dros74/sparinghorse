@@ -656,6 +656,43 @@
   body[data-page="runs"] #syncBtn, body[data-page="runs"] #settingsBtn, body[data-page="runs"] #backfillBtn{display:none!important}
   /* on phones the runs page is its own tab-less scroll — every section visible regardless of data-mtab */
   body[data-page="runs"] #sec-recent{display:block!important}
+  /* SH-11 — the /race page: the race-day plan alone, readable on a phone. Hidden on every other page. */
+  #sec-raceday{display:none}
+  body[data-page="race"] #sec-raceday{display:block}
+  body[data-page="race"] .section:not(#sec-raceday),
+  body[data-page="race"] #objbar, body[data-page="race"] #coursemap, body[data-page="race"] #coursestrip,
+  body[data-page="race"] #firstrun, body[data-page="race"] #dqbanner,
+  body[data-page="race"] #syncBtn, body[data-page="race"] #settingsBtn, body[data-page="race"] #backfillBtn{display:none!important}
+  #raceday{max-width:720px}
+  .rd-back{display:inline-block;font-size:13px;color:var(--muted);text-decoration:none;margin-bottom:10px}
+  .rd-back:hover{color:var(--text)}
+  .rd-head{margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  .rd-head h2{margin:0 0 4px;font-size:20px}
+  .rd-head .rd-when{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .rd-body{font-size:15px;line-height:1.55}
+  .rd-body h2{font-size:18px;margin:20px 0 6px}
+  .rd-body h3{font-size:16px;margin:16px 0 4px}
+  .rd-body h4{font-size:14px;margin:12px 0 4px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  .rd-body p{margin:8px 0}
+  .rd-body ul{margin:8px 0;padding-left:1.3em}
+  .rd-tablewrap{overflow-x:auto;margin:10px 0;-webkit-overflow-scrolling:touch}
+  .rd-tablewrap table{border-collapse:collapse;width:100%;border:1px solid var(--text);font-size:13px;font-variant-numeric:tabular-nums}
+  .rd-tablewrap th,.rd-tablewrap td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+  /* cells wrap so a phone reads the whole row; the first column (a km range, a time) keeps one line, in mono */
+  .rd-tablewrap td:first-child{white-space:nowrap;font-family:var(--mono)}
+  .rd-tablewrap th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--surface)}
+  .rd-foot{margin-top:18px;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-size:12px;color:var(--muted)}
+  .rd-edit{padding:14px 22px 18px}
+  .rd-edit textarea{width:100%;box-sizing:border-box;min-height:16em;resize:vertical;font-size:13px;line-height:1.45;
+    background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:10px}
+  .rd-hint{font-size:12px;margin:6px 0 10px}
+  .rd-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+  .rd-actions a.ghost{text-decoration:none}
+  .rd-status{font-size:12px}
+  .rd-status.err{color:var(--danger)}
+  .rdbtn{font-size:11px;padding:3px 9px}
+  .rdlink{font-size:12px;margin-left:10px}
+  .rdline{font-size:13px;margin:8px 0}
   .rcal-wrap{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
   .rcal{flex:1 1 460px;max-width:560px}
   .rcal-stats{flex:1 1 300px;min-width:280px;border-left:1px solid var(--line);padding-left:26px}
@@ -941,6 +978,7 @@
   .driftseg{display:inline-flex;gap:2px;margin:0 0 14px;border:1px solid var(--line);border-radius:3px;overflow:hidden}
   .driftseg button{font:inherit;font-size:12px;padding:5px 12px;background:transparent;color:var(--muted);border:0;cursor:pointer}
   .driftseg button.on{background:var(--accent);color:var(--onacc)}   /* 0.56.1: white on the dark accents was 2.6:1 */
+  .driftrace{display:flex;flex-wrap:wrap;width:max-content;max-width:100%}   /* SH-89 — the race shown, on its own line above the chart toggle */
   .driftcaveat{background:color-mix(in oklab,var(--accent2, var(--accent)),transparent 90%);border-left:3px solid var(--accent2, var(--accent));padding:8px 12px;border-radius:3px;margin-bottom:18px}
   .cfout{font-size:13px;line-height:1.9}.cfout .k{font-weight:600}
   .drift .dl.cf{stroke:var(--accent2, var(--accent))}

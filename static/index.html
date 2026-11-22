@@ -79,6 +79,11 @@ __SH_DEMOBAR__
       <div id="fvlimits"></div>
     </div>
 
+    <!-- SH-11 — the race-day plan page (/race, private only): one section, filled by rdPage(). -->
+    <section class="section" id="sec-raceday" aria-label="Race-day plan">
+      <div id="raceday"><div class="empty loading">Loading…</div></div>
+    </section>
+
     <div class="section" id="sec-runs" role="region" aria-labelledby="h-runs">
       <h2 id="h-runs">Run browser <span class="muted secsub">— pick a day, the run opens below</span></h2>
       <div class="panel" id="runscal"><div class="empty loading">Loading calendar…</div></div>
@@ -221,6 +226,24 @@ __SH_DEMOBAR__
       <div class="cf-foot">
         <button type="button" class="ghost" id="cfCancel">Cancel</button>
         <button type="button" class="danger" id="cfOk">Delete</button>
+      </div>
+    </dialog>
+
+    <!-- SH-11 — the race-day plan editor, opened from the race list (private console). -->
+    <dialog id="racedayDialog" class="modal rd-modal" aria-labelledby="rdTitle">
+      <div class="modal-head">
+        <h2 id="rdTitle">Race-day plan</h2>
+        <button class="modal-x" id="rdClose" type="button" aria-label="Close the race-day plan editor">✕</button>
+      </div>
+      <div class="modal-body rd-edit">
+        <textarea id="rdText" class="mono" rows="18" spellcheck="true" aria-label="Race-day plan text"></textarea>
+        <p class="muted rd-hint">Format: # heading · - list · | table | rows · **bold**</p>
+        <div class="rd-actions">
+          <button type="button" class="primary" id="rdSave">Save</button>
+          <button type="button" class="ghost" id="rdCancel">Cancel</button>
+          <a class="ghost" id="rdOpen" href="/race">Open page</a>
+          <span class="rd-status muted" id="rdStatus" role="status" aria-live="polite"></span>
+        </div>
       </div>
     </dialog>
 

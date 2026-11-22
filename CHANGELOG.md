@@ -10,6 +10,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.93.2] - 2026-11-22
+
+### Fixed
+
+- **A blank from Runalyze no longer replaces the load the app already holds.** While a health-data consent waits on the
+  account owner, Runalyze withholds health data: its activity payloads arrive without heart rate,
+  TRIMP, VO2max or drift, and its shape reading comes back as zero. Nothing errors. A sync used to write such a
+  page over the stored activities, which blanked the daily TRIMP the model builds CTL and ATL from. Now, when no
+  activity on a fetched page carries heart rate over stored copies that had it, the stored values are kept. A page
+  that does carry heart rate is taken as sent, so a heart rate removed on one run still converges.
+- **A zero fitness and fatigue reading is not stored while your own runs show load.** An earlier reading of the
+  same day stays. The readiness card reads no HRV while that reading is withheld, instead of reading the baseline
+  from before the gap as today's.
+- **The plan's starting load no longer starts from a blank row.** Snapshot rows that hold no load reading are
+  skipped like a missing day instead of serving as the base the starting load is rolled from, and eVO2max is taken
+  from the newest row that has one, up to 14 days back, instead of falling back to a race-effort estimate on a zero
+  reading, which slowed every pace target.
+- **A console banner says when Runalyze has stopped sending heart rate** (private site only). It names what the
+  app kept, lists the activities that arrived without heart rate and count as no load until Runalyze adds it, and
+  points to where the consent is confirmed on runalyze.com.
+- Self-tests `sync-keeps-stored-health`, `shape-blank-withheld`, `seed-blank-rows` and `consent-gap-replay`, each
+  with a limb seen to fail on its mutant. The limb of `seed-tainted-snapshot` that asserted a blank row as the
+  plan's base now asserts the reverse.
+
+## [0.93.1] - 2026-11-22
+
+### Fixed
+
+- **The plan drift card keeps a race you have just run.** In a build with two A races, the day after the first
+  race the plan's chain holds only the race ahead, so the card followed the later race, offered no race to pick
+  and ignored a request for the first one. Its "How the race went" look-back showed on race day only. The private
+  console now lists an A race already run beside the race ahead, for 12 weeks after its day, on a race switch on
+  its own line above the chart toggle; the button reads "<race> · run" and the caption says "(run)" in place of
+  "(0w out)". The public read-only site is unchanged.
+- **The card opens on the race just run while its recovery lasts, then on the race ahead.** Recovery is the
+  engine's recovery weeks for the race distance: 6 for a marathon, 4 for a half, 3 for 10 km and 5 km. A pick on
+  the switch or in the races strip, made on or after the run race's day, is remembered and wins over that default;
+  a pick made before it does not. A stored pick of a race past the 12 weeks is cleared.
+- **A run race is reckoned against the founding road it had while it was ahead:** the first plan of the chain it
+  was run in. A plan saved before the nightly rebuild that still carries the race lists it once.
+- **The "Conservative vs Assertive" comparison no longer builds a malformed request** (a second `?`) when the card
+  shows a chain leg the athlete had not picked.
+- Self-test `plandrift-run-race`, with a revert tooth: the day after, the pick rules, the founding road, the
+  recovery boundary, the 12-week boundary and the read-only site.
+
+## [0.93.0] - 2026-11-22
+
+### Added
+
+- **A race-day plan for each race.** Write the plan for the day as text: stages, fuel, notes. Each upcoming race in
+  the race list has a "Race-day plan" button, with a tick when it already has one. The button opens an editor with
+  Save, Cancel and Open page. The text takes light markup: `#`, `##` and `###` headings, `-` or `*` lists, pipe
+  tables (a `|---|` row marks the header row) and `**bold**`. Nothing else is read: no links and no HTML, and the
+  text is escaped before any markup is applied. The limit is 20,000 characters.
+- **Saving an empty text over a plan asks first.** After a save that replaced or cleared a plan, an Undo button puts
+  the previous text back, until the page reloads.
+- **The plan has its own page, `/race`, laid out for a phone.** It shows the race, its date, gun time and zone,
+  the days to go, the plan, when it was last saved, and an Edit button. `/race?id=<race id>` picks a race; without
+  an id it shows the first upcoming race that has a plan. The text stays readable after the race. Table cells wrap
+  on a narrow screen, with the first column kept on one line.
+- **Links to the page.** The objective bar links "Race-day plan" when the race it shows has one, and the Today page
+  shows a "Race-day plan" line when the next race with a plan is 21 days away or less.
+- **The plan is display only.** Saving never re-plans. Only an upcoming race takes an edit: a removed or resolved
+  race answers 409. The API is `POST /api/objectives/<id>/raceday` with `{"text": ...}`; null or blank text clears
+  the plan.
+- **The plan is private.** It is stored in two new `objectives` columns, `raceday` and `raceday_at`, added by a
+  migration, and is withheld from the public view. The public box redirects `/race` to the home page and refuses
+  the write. The demo shows the page but refuses the write, because the text would be shown to the next visitor.
+- Self-tests `objective-raceday` (write path, validation, 404 and 409, no re-plan, public withholding, demo
+  refusal, the migration and the page) and `raceday-render` (the renderer: escaping, bold, headings, lists, tables
+  with and without a header row, paragraphs).
+
 ## [0.92.0] - 2026-11-21
 
 ### Added

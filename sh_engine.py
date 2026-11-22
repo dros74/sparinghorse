@@ -52,7 +52,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.92.0"
+ENGINE_VERSION = "0.93.2"
 
 
 def _zones_asof(db, date_iso=None):
@@ -398,14 +398,53 @@ def plan_seed(db, today):
     newest = latest_snapshot(db)
     if not newest:
         return None
-    vo2 = newest["effective_vo2max"]
+    # §SEED7 (0.93.2) — a BLANK ROW IS NEVER A BASE. While Runalyze withholds health data until a
+    # consent is renewed, the stats it returns carry fitness 0 / fatigue 0 / eVO2max 0, and the sync
+    # used to store that row as a reading. Such a row could become the base the seed is bridged from
+    # (the walk adopts a row without a load reading as it stands, and a blank row among the window's
+    # oldest is a candidate base like any other), and its zero eVO2max sent the pace anchor to the
+    # cold-start race effort. The same lapse also blanked the stored TRIMP of every refreshed run,
+    # which `sync_activities` now refuses. A row with no load reading (NULL on either axis,
+    # or 0 on both) is now treated like a missing day: the window skips it and reaches further back,
+    # and the bridge rolls over the measured days exactly as for a failed sync. eVO2max is read from
+    # the newest row that holds one (meta["vo2_from"] names its date when that is not the newest row);
+    # with none at all the newest row's value stands and §VO2SEED owns the fallback. `_seed_walk`'s
+    # adoption of a row without a load reading stays, and is now unreachable from here.
+    vo2, vo2_meta = newest["effective_vo2max"], {}
+    vrow = db.execute(
+        "SELECT snapshot_date, effective_vo2max FROM shape_snapshots WHERE effective_vo2max > 0 "
+        "AND snapshot_date >= ? ORDER BY snapshot_date DESC LIMIT 1",
+        ((_date(newest["snapshot_date"]) - timedelta(days=SEED_STALE_LOOKBACK_DAYS)).isoformat(),)).fetchone()
+    if vrow:
+        vo2 = vrow["effective_vo2max"]
+        if vrow["snapshot_date"] != newest["snapshot_date"]:
+            vo2_meta = {"vo2_from": vrow["snapshot_date"]}
     rows = db.execute(
         "SELECT snapshot_date, fitness, fatigue, captured_at FROM shape_snapshots WHERE snapshot_date < ? "
+        "AND fitness IS NOT NULL AND fatigue IS NOT NULL AND NOT (fitness = 0 AND fatigue = 0) "
         "ORDER BY snapshot_date DESC LIMIT ?", (today.isoformat(), SEED_STALE_LOOKBACK_DAYS)).fetchall()
+    _blank_sql = ("SELECT COUNT(*) FROM shape_snapshots WHERE snapshot_date < ? "
+                  "AND (fitness IS NULL OR fatigue IS NULL OR (fitness = 0 AND fatigue = 0))")
+    if rows:
+        blank = db.execute(_blank_sql + " AND snapshot_date >= ?",
+                           (today.isoformat(), rows[-1]["snapshot_date"])).fetchone()[0]
+    else:
+        blank = db.execute(_blank_sql, (today.isoformat(),)).fetchone()[0]
+    blank_meta = {"blank_skipped": blank} if blank else {}
     if not rows:
+        if blank:
+            # rows before today exist but none holds a load reading: the engine's own state is the seed
+            yday0 = today - timedelta(days=1)
+            own0 = _own_load_state(daily_trimp_series(db), yday0).get(yday0.isoformat())
+            if own0:
+                return (vo2, own0[0], own0[1],
+                        {"from": yday0.isoformat(), "bridged_days": 0, "source": "reconstruction",
+                         "fallback": "no load reading before today — seeded from the engine's own load state",
+                         **vo2_meta, **blank_meta})
         return (vo2, newest["fitness"] or 0.0, newest["fatigue"] or 0.0,
                 {"from": newest["snapshot_date"], "bridged_days": 0, "source": "runalyze",
-                 "fallback": "no snapshot before today — seeded from the newest row"})
+                 "fallback": "no snapshot before today — seeded from the newest row",
+                 **vo2_meta, **blank_meta})
     # §SEED2 (0.63.2) — a snapshot captured BEFORE a run of its own day reached Runalyze is stale: it
     # describes a day that had not finished landing. The live case: the nightly captured Sunday's
     # row at 22:30, the long run was uploaded at 01:00, and Monday's plan seeded from a Sunday with
@@ -487,7 +526,8 @@ def plan_seed(db, today):
             cur, bridged = cur + timedelta(days=1), bridged + 1
     meta = {"from": prior["snapshot_date"], "bridged_days": bridged, "fallback": None,
             "stale_skipped": skipped, "tainted_skipped": tainted,
-            **({"stale_unresolved": True} if unresolved and skipped else {})}
+            **({"stale_unresolved": True} if unresolved and skipped else {}),
+            **vo2_meta, **blank_meta}
     own = _own_load_state(daily, yday)
     res = []
     for r in kept:
@@ -537,7 +577,8 @@ def _seed_walk(chain, start, daily):
     return trusted, tainted, contested, kept
 
 
-SEED_STALE_LOOKBACK_DAYS = 14   # §SEED2 — how far back a trustworthy snapshot is looked for
+SEED_STALE_LOOKBACK_DAYS = 14   # §SEED2 — how far back a trustworthy snapshot is looked for; §SEED7 also bounds the
+#                                 eVO2max look-back from the newest row with it (beyond, §VO2SEED decides)
 SEED_TAINT_TOL = 3.0            # §SEED3 — a snapshot further than this from the engine's own roll of the last
 #                                 trusted row, on CTL or ATL, is tainted and skipped (Runalyze rounds both to integers)
 SEED_ANCHOR_CANDIDATES = 3      # §SEED5 — how many of the window's oldest rows are tried as the walk's base; the one
