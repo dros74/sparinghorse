@@ -13742,6 +13742,69 @@ def _stc_guide_screen_layout():
                     (wth["min"], wth["max"], wth["value"])})
 
 
+
+def _stc_guide_race_day():
+    """SH-99 — race day on the Suunto guide was built as an easy run: the easy HR band took the gauge
+    and the race pace sat in the background, so the watch would flag the whole race as too hard. The
+    owner's pick: race pace plus a heart-rate ceiling. Locked here: (a) the race step's first target
+    field is `targetPace` at the race's own pace (minutes over km), so it draws the gauge; (b) a
+    static "HR max" field carries the top of the HR band for the race's zone (here the marathon band,
+    Z3 top 157) and no easy band appears; (c) the start popup says "HR max 157"; (d) with no HR grid
+    the step is pace alone; (e) the titles and field count stay inside the watch's limits; (f) an
+    easy run keeps its HR-band layout. Revert tooth: (a) fails on the old code, whose race step led
+    with live HR and carried the easy band as its only target."""
+    fails = []
+    hrz = {"anchor": "lthr", "ref": 166, "cutoffs": [135, 149, 157, 166],
+           "zones": [("Z1", None, 135), ("Z2", 135, 149), ("Z3", 149, 157),
+                     ("Z4", 157, 166), ("Z5", 166, None)]}
+    race = {"date": "2027-04-11", "kind": "race", "km": 42.2, "minutes": 225, "note": "Spring Marathon",
+            "pace_zone": "5:20/km marathon", "race": True, "trimp": 480}
+    g, _b = S.session_to_guide(race, hrz)
+    st_ = g["steps"][0]
+    targets = [f for f in st_["fields"] if f["type"].startswith("target")]
+    pace_v = round(1000.0 / (225 * 60.0 / 42.2), 3)
+    # (a) REVERT TOOTH — race pace is the first target, so it draws the gauge
+    if not targets or targets[0]["type"] != "targetPace" or abs(targets[0]["value"] - pace_v) > 0.002:
+        fails.append(f"(a) race step's first target is not the race pace {pace_v} m/s: "
+                     f"{targets[:1]}")
+    # (b) the ceiling: the marathon band's top, as a static field behind the live HR
+    cap = next((f for f in st_["fields"] if f.get("title") == "HR max"), None)
+    if not cap or cap["value"] != 157 or cap["type"] != "targetHeartRate":
+        fails.append(f"(b) no 'HR max' 157 field on the race step: {cap}")
+    if any(f["type"] == "targetHeartRate" and f.get("max") == 135 for f in st_["fields"]):
+        fails.append("(b) the easy HR band (Z1, top 135) is still on the race step")
+    # (c) the popup names the ceiling
+    notif = (st_.get("notification") or {}).get("text", "")
+    if "HR max 157" not in notif or "5:20/km" not in notif:
+        fails.append(f"(c) race popup lacks pace or ceiling: {notif!r}")
+    # (d) no HR grid: pace alone
+    g0, _b0 = S.session_to_guide(race, None)
+    t0 = [f["type"] for f in g0["steps"][0]["fields"]]
+    if "targetPace" not in t0 or "targetHeartRate" in t0:
+        fails.append(f"(d) race step without an HR grid: {t0}")
+    # (e) the watch's limits
+    for f in st_["fields"]:
+        if len(f.get("title") or "") > 9:
+            fails.append(f"(e) field title >9 chars: {f}")
+    if len(st_["fields"]) > 5:
+        fails.append(f"(e) race step has {len(st_['fields'])} fields")
+    # (f) an easy run keeps the HR-band layout
+    easy = {"date": "2027-04-07", "kind": "easy", "km": 8.0, "minutes": 48, "trimp": 48,
+            "pace_zone": "6:00/km easy", "note": "easy run"}
+    ge, _be = S.session_to_guide(easy, hrz)
+    te = [f["type"] for f in ge["steps"][0]["fields"]]
+    if te != ["heartRate", "pace", "stepDistanceCountdown", "targetHeartRate", "text"]:
+        fails.append(f"(f) easy-run layout moved: {te}")
+    return _st("det", "guide-race-day",
+               "SH-99 — the Suunto race-day guide leads with the race pace as its gauge and carries the "
+               "top of the race zone's HR band as a ceiling; pace alone without an HR grid; easy runs "
+               "unchanged",
+               passed=not fails,
+               expect="targetPace first at race pace · 'HR max' = zone top · popup names both · "
+               "no grid ⇒ pace only · easy layout unchanged",
+               got={"failures": fails or "none", "race_fields": [f["type"] for f in st_["fields"]],
+                    "popup": notif, "no_grid_fields": t0})
+
 # §CG — shared fixtures, shaped like the live plan's sessions (the 2026-10-22 threshold run, the
 # 2026-10-25 long_mp and the 2026-10-27 11×3min intervals of live_1021.db) and the athlete's HR
 # grid (Z1 → the 103–143 easy band).
@@ -25152,6 +25215,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_guides(), lambda: _stc_guide_cleanup(),
                  lambda: _stc_guide_recreate(), lambda: _stc_guide_notify(),
                  lambda: _stc_guide_reps_text(), lambda: _stc_guide_screen_layout(),
+                 lambda: _stc_guide_race_day(),
                  lambda: _stc_coros_course(), lambda: _stc_finish_hr(), lambda: _stc_coros_plan_days(),
                  lambda: _stc_coros_push_diff(),
                  lambda: _stc_coros_monday_start(),

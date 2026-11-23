@@ -2529,7 +2529,7 @@ def _pace_label(sec_per_km):
     return f"{m}:{sec:02d}/km"
 
 
-def _guide_notification(title, text, dur, pace_sec, hr):
+def _guide_notification(title, text, dur, pace_sec, hr, hr_max=None):
     """The ~20-second popup the watch shows AT A STEP BOUNDARY — §SG3, and the reason the first
     guided workout guided nothing. Everything else a step carries (countdown, pace and HR targets,
     detail line) lives on the SuuntoPlus display, which is a SCREEN OF ITS OWN: on a Race S the user gets
@@ -2543,7 +2543,8 @@ def _guide_notification(title, text, dur, pace_sec, hr):
     opens with it, so a rep does not announce itself as '2min - 2min at interval'."""
     segs = [seg for seg in ((dur if dur and (not text or dur not in text) else None), text,
                             _pace_label(pace_sec),
-                            (f"HR {hr['min']}-{hr['max']}" if hr else None)) if seg]
+                            (f"HR max {hr_max}" if hr_max else
+                             f"HR {hr['min']}-{hr['max']}" if hr else None)) if seg]
     out = ""
     for seg in segs:
         cand = f"{out} - {seg}" if out else seg
@@ -2653,6 +2654,10 @@ def _guide_step(title, text, minutes=None, km=None, pace_sec=None, hr=None, lap=
         # the countdown leads, then the pace target (the gauge, and a number worth the big slot),
         # then the live HR
         fields = [f for f in (cd, pt) if f] + [live_hr]
+        if hr_cap and hr and pt:
+            # race day: the pace keeps the gauge (the first target field); the ceiling rides behind
+            # the live HR as a static number, which is all a second target field can show
+            fields.append({**hr, "title": "HR max", "value": hr_cap, "max": hr_cap})
     else:
         # §SG6 (0.68.11) — array order is slot size: live HR and live pace take the two big slots; the
         # countdown and the HR band's static midpoint go to the two small ones. The band field stays
@@ -2665,7 +2670,8 @@ def _guide_step(title, text, minutes=None, km=None, pace_sec=None, hr=None, lap=
     if txt:
         fields.append({"type": "text", "value": txt})
     step = {"type": "fields", "title": _guide_txt(title, 13) or "Run", "fields": fields}
-    step["notification"] = _guide_notification(step["title"], txt, dur, pace_sec, hr)
+    step["notification"] = _guide_notification(step["title"], txt, dur, pace_sec, hr,
+                                               hr_max=hr_cap if (layout == "work" and hr_cap and hr) else None)
     if lap:
         step["createManualLap"] = True
     if cond:
@@ -2791,8 +2797,18 @@ def session_to_guide(session, hrz=None, pace_zones=None):
                 lap=work, layout="work" if work else "easy", cd_title=cd_title))
     else:
         pace_sec = session["minutes"] * 60.0 / km if session.get("minutes") else None
-        steps.append(_guide_step("Run", session.get("note", ""), km=km,
-                                 pace_sec=pace_sec, hr=_hr_target("easy", hrz)))
+        if kind == "race" and pace_sec:
+            # Race day has no reps and is no easy run (SH-99): race pace leads as the gauge, as on the
+            # COROS, and the top of the HR band for the race's own zone ("m:ss/km marathon" → the
+            # marathon band) rides beside it as a ceiling. No HR grid ⇒ pace alone.
+            zone = ((session.get("pace_zone") or "").split() or [""])[-1]
+            hr = _hr_target(zone, hrz)
+            steps.append(_guide_step("Race", session.get("note", ""), km=km, pace_sec=pace_sec,
+                                     hr=hr, hr_cap=hr["max"] if hr else None, lap=False,
+                                     layout="work"))
+        else:
+            steps.append(_guide_step("Run", session.get("note", ""), km=km,
+                                     pace_sec=pace_sec, hr=_hr_target("easy", hrz)))
     label = {"easy": "Easy run", "long": "Long run", "long_mp": "Long run + MP"}.get(kind) \
         or _guide_txt(kind, 20).title()
     guide = {"type": "sequence",

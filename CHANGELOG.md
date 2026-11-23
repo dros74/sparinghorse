@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.94.4] - 2026-11-23
+
+### Fixed
+
+- **The Suunto watch guide for a race day no longer treats the race as an easy run.** The guide was built
+  like an easy run: the easy heart-rate band drew the gauge, the race pace sat only in the background, and
+  the start popup showed the easy band, so the watch would flag the whole race as too hard. The race-day
+  step now leads with the race pace (the plan's minutes over the race distance) as the gauge, the same pace
+  the COROS race-day workout already follows. Beside the live heart rate it shows a ceiling labelled "HR
+  max": the top of the heart-rate band for the race's own pace zone (the marathon band for a marathon). The
+  start popup names the pace and the ceiling. Without a heart-rate grid (no heart-rate zones known) the step
+  is pace alone. Easy runs and
+  interval sessions are unchanged. (SH-99)
+
 ## [0.94.3] - 2026-11-23
 
 ### Fixed
