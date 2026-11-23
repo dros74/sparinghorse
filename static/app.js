@@ -4301,7 +4301,7 @@ async function loadCoros(){
       </div>
       <div class="help">Mirrors the plan onto your COROS calendar as one structured training plan
         (COROS syncs it to the watch; days already completed are left alone). Auto-pushes nightly
-        after the re-plan once connected.${d.plan_end?` The COROS plan currently runs to ${esc(d.plan_end)}.`:""}
+        after the re-plan once connected.${d.plan_end?` The COROS plan currently runs to ${esc(d.plan_end)}.`:""}${d.plan_start?` It starts on Monday ${esc(d.plan_start)}; COROS plans start on a Monday, so the days before stay off the watch.`:""}
         ${d.last_push?` Last push ${esc(new Date(d.last_push).toLocaleString())}.`:""}</div>
       <div class="err" id="corosErr"></div>
     </div>`;

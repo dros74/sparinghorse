@@ -10,6 +10,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.94.3] - 2026-11-23
+
+### Fixed
+
+- **A warm-up that runs straight into the first rep is no longer read as part of it.** When a recorded run
+  had a warm-up with no jog between it and the first rep, the run read-back (the app decoding a run into
+  warm-up, reps, floats and cool-down) fused the two. The session then read one rep short, with one long
+  "rep" at the warm-up's pace in the summary. The cause: the warm-up was more than 10 % faster than the run's
+  slow recovery jogs, so it counted as a fast block, and adjacent fast blocks are joined into one rep (that
+  joining exists so a rep that starts hard and settles is not split in two). The first fast block is now read
+  as the warm-up when it lasts at least 8 minutes, the block right after it is at least 10 % faster, and the
+  run still reads at least two reps without it. A rep that starts slow and speeds up is shorter than 8
+  minutes, and a progression run still reads as one sustained effort. The decoder version moves to 13, so
+  cached read-backs are decoded again when a run is opened. (SH-97)
+
+## [0.94.2] - 2026-11-23
+
+### Fixed
+
+- **A new COROS plan now starts on a Monday.** COROS locked the app's training plan twice, with the message
+  that the plan's dates were changed outside the connection, and every push stopped until the plan was quit
+  and recreated. COROS records a plan's end as the Sunday of its last Monday-to-Sunday week, but a later
+  recount on its side runs whole weeks from the start day. From a mid-week start the two ends differ by one
+  week and COROS locks the plan; from a Monday they agree. When the app has to create a fresh plan it now
+  starts it on today's date if that is a Monday, otherwise on the next Monday. The days before that Monday
+  are not on the watch. The push result names the start date, and the Settings COROS box says the plan starts
+  on that Monday and that the days before stay off the watch. The follow-on plan at the 16-week ceiling
+  already started on a Monday. A plan that is already locked still has to be quit in COROS before the app
+  creates a new one. (SH-149)
+
 ## [0.94.1] - 2026-11-23
 
 ### Fixed

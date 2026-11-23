@@ -487,7 +487,9 @@ def activity_profile(activity_id, n=120):
 # intervals); HR rides along per segment for the private effort monitor but is never a structure
 # input (HR lags short reps). Versioned in structcache; classified at sync for new runs, lazily on
 # first view for old ones.
-STRUCT_VERSION = 12  # v12: THE FINISH THAT CLEARS THE BAR. A long run with a finish by heart rate
+STRUCT_VERSION = 13  # v13: A warm-up that runs straight into the first rep is the warm-up, not part
+#                      of rep 1 (fused by v9, it cost the session a rep and added a long slow one).
+#                      v12: THE FINISH THAT CLEARS THE BAR. A long run with a finish by heart rate
 #                      read as intervals (an opening surge plus the finish: two blocks over the 10 %
 #                      bar) or as a tempo (a finish broken by short surges). `_mp_finish` now reads
 #                      the unfused blocks, carries across short stumbles, and is taken beside the
@@ -1130,6 +1132,21 @@ def classify_structure(streams, zones, min_s=RD_MIN_RUN_S):
             return list(range(lo, hi + 1))
         return []
 
+    # v13 — A WARM-UP THAT RUNS STRAIGHT INTO REP 1 IS STILL THE WARM-UP. A VO₂ session whose
+    # warm-up flows into rep 1 with no jog between: the warm-up clears the 10 % bar against the
+    # run's slow floats, so it is a fast block too, and the v9 fusion below joined it to rep 1 (one
+    # rep short, plus a long "rep" at the warm-up's pace in the summary). The first fast block
+    # is the warm-up when it is long (≥ RD_MIN_TEMPO_S), the block right after it is fast and at
+    # least RD_WORK_CONTRAST faster, and the run still reads ≥ 2 reps without it. A rep that went
+    # out slow and then sped up is shorter than RD_MIN_TEMPO_S, and a progression run fuses into one
+    # effort without its first block, so both keep their v12 reads.
+    if (len(fast_ix) >= 2 and fast_ix[1] == fast_ix[0] + 1
+            and segs[fast_ix[0]]["sec"] >= RD_MIN_TEMPO_S
+            and math.log(segs[fast_ix[0]]["pace"] / segs[fast_ix[1]]["pace"])
+            >= math.log1p(RD_WORK_CONTRAST)):
+        _s, _sp, _f = _fuse_fast(segs, span, fast_ix[1:])
+        if sum(1 for i in _f if _s[i]["sec"] >= RD_MIN_WORK_S) >= 2:
+            fast_ix = fast_ix[1:]
     segs0, span0 = segs, span
     fast0 = list(fast_ix)                                    # the raw 10 % blocks, before fusion
     segs, span, fast_ix = _fuse_fast(segs, span, fast_ix)
@@ -3695,6 +3712,16 @@ def _coros_parse_start(v):
         return None
 
 
+def _coros_new_plan_start(today):
+    """SH-149 — the start date for a fresh COROS plan: today on a Monday, else the next Monday.
+    COROS records a plan's end as the Sunday of its last Mon–Sun week, but a later recount on its
+    side (seen right after a planned workout was started on the watch) runs whole weeks from the
+    start day. From a mid-week start the two ends differ by a week and COROS locks the plan
+    against further edits ("dates were changed outside MCP"); from a Monday they agree. The days
+    before that Monday stay off the watch; COROS accepts a start up to 14 days ahead."""
+    return today + timedelta(days=(7 - today.weekday()) % 7)
+
+
 def _coros_create_or_adopt(plan, start, hrz, pace_zones, exclude_id=None):
     """The create path's two halves. First ADOPT an in-progress editable execution plan already
     named 'Sparing Horse' (a reconnect after disconnect must not stack a second overlapping plan —
@@ -3841,7 +3868,7 @@ def push_coros(db, days=None):
             except Exception:
                 pass
         if not cur:
-            made = _coros_create_or_adopt(plan, today, hrz, pace_zones)
+            made = _coros_create_or_adopt(plan, _coros_new_plan_start(today), hrz, pace_zones)
             if made.get("blocked"):
                 return {"ok": False, "error": made["blocked"], "locked": True,
                         "results": results}
@@ -3851,8 +3878,8 @@ def push_coros(db, days=None):
             state["current"], state["next"] = made, None
             cur = made
             created_days = made.get("sent_days") or 0
-            results.append({"date": today.isoformat(), "action": "created",
-                            "note": f"new {cur['weeks']}-week COROS plan"})
+            results.append({"date": cur["start"], "action": "created",
+                            "note": f"new {cur['weeks']}-week COROS plan from {cur['start']}"})
             _coros_save_plan_state(db, state)
         cur_end = _coros_plan_end(_date(cur["start"]), cur["weeks"])
         if road_end > cur_end and cur["weeks"] < COROS_MAX_WEEKS:
@@ -3948,6 +3975,8 @@ def coros_status(db):
     if cur:
         try:
             out["plan_end"] = _coros_plan_end(_date(cur["start"]), cur["weeks"]).isoformat()
+            if _date(cur["start"]) > datetime.now().date():
+                out["plan_start"] = cur["start"]     # SH-149 — a fresh plan waits for a Monday
         except Exception:
             pass
     return out

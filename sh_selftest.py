@@ -5347,19 +5347,37 @@ def _stc_rd_double_count():
     if lone.get("n_work"):
         fails.append(f"(f) a lone {lone.get('n_work')}-rep 'session' was minted from one surge — "
                      f"fusion must not defeat the lone-short-surge rule")
+    # ── (g) v13 — a warm-up that runs straight into rep 1 stays the warm-up ────────────────────
+    # The warm-up clears the 10 % bar against the slow floats, so it is a fast block adjacent to
+    # rep 1; fusion used to make one long slow "rep" of the two and the session lost a rep.
+    flow = read([(600, 380, 162)] + [(180, 300, 176), (120, 430, 156)] * 5
+                + [(180, 300, 176), (900, 430, 156)])
+    fw = [s for s in flow.get("segments", []) if s.get("role") == "work"]
+    if flow.get("n_work") != 6 or any(s["sec"] > 300 for s in fw):
+        fails.append(f"(g) 6×3min whose warm-up flows into rep 1 read {flow.get('n_work')} reps, "
+                     f"longest {max((s['sec'] for s in fw), default=0)}s — the warm-up was fused "
+                     f"into the first rep")
+    if not any(s.get("role") == "warmup" and s["sec"] >= 540 for s in flow.get("segments", [])):
+        fails.append("(g) no 10-min warm-up segment in front of the reps")
+    # (g′) no over-reach: a three-step progression run is still one sustained effort
+    prog = read([(600, 380, 162), (600, 340, 168), (600, 300, 176), (600, 430, 156)])
+    if (prog.get("n_work") or 0) > 1:
+        fails.append(f"(g′) a progression run read as {prog.get('n_work')} reps — the warm-up rule "
+                     f"split one sustained effort")
     return _st("det", "rd-double-count",
                "§RD v9 a rep is contiguous WORK (a rep that segments in two is fused before the "
                "length floor, not absorbed into the warm-up) and a rep's own summit is not also "
                "counted as a stride — my 4×2min read '3× reps + 4× strides' and biased the §6m "
                "work pace fast; genuine strides still count, fusion never crosses a recovery, and a "
-               "lone surge still isn't a session",
+               "lone surge still isn't a session; v13: a warm-up flowing straight into rep 1 stays the warm-up",
                passed=not fails,
                expect="4 reps · 0 strides · work pace == the session's own · strides session intact",
                got={"violations": fails or "none", "n_work": r.get("n_work"),
                     "strides": r.get("strides"), "work_pace": got_wp, "true_work_pace": true_wp,
                     "summary": r.get("summary"),
                     "strides_session": {"n": st.get("strides"), "n_work": st.get("n_work")},
-                    "two_rep": tw.get("n_work"), "lone_surge": lone.get("n_work")})
+                    "two_rep": tw.get("n_work"), "lone_surge": lone.get("n_work"),
+                    "warmup_flow": flow.get("summary"), "progression": prog.get("summary")})
 
 
 def _stc_lived_days_pinned(db):
@@ -14268,6 +14286,65 @@ def _stc_coros_plan_days():
                note="pure — no DB/network")
 
 
+def _stc_coros_monday_start():
+    """SH-149 — a fresh COROS plan always starts on a Monday.
+
+    COROS records a plan's end as the Sunday of its last Mon–Sun week; a later recount on its side
+    runs whole weeks from the start day. From a mid-week start the two differ by a week, COROS then
+    marks the plan "dates were changed outside MCP" and refuses every edit (both plans locked this
+    way had begun mid-week, and both ends moved one Sunday on). From a Monday the two counts agree.
+      (a) `_coros_new_plan_start` maps each of seven consecutive days to a Monday, the same day when
+          it is one, never earlier and at most six days later (COROS allows up to 14);
+      (b) from that start, the recorded end (`_coros_plan_end`) equals the whole-weeks recount for
+          every allowed length, 4 to 16 weeks;
+      (c) the full det/coros-push-diff run passes with the clock pinned to a Wednesday, and its
+          create call carries the next Monday as planStartDate.
+    REVERT TEETH: `_coros_new_plan_start` returning `today` fails (a) on six of seven days and (b)
+    for mid-week starts; `push_coros` passing `today` instead of the helper fails (c), whose
+    planStartDate check expects the Monday."""
+    from datetime import date as _d, timedelta as _td
+    fails, detail = [], {}
+    first = _d(2026, 11, 23)                      # a Monday; the next six days cover the week
+    for k in range(7):
+        t = first + _td(days=k)
+        st = S._coros_new_plan_start(t)
+        if st.weekday() != 0 or st < t or (st - t).days > 6 or (t.weekday() == 0 and st != t):
+            fails.append(f"(a) {t:%a %Y-%m-%d} → {st:%a %Y-%m-%d}")
+        for w in range(S.COROS_MIN_WEEKS, S.COROS_MAX_WEEKS + 1):
+            recount = st + _td(days=7 * w - 1)
+            recount += _td(days=(6 - recount.weekday()) % 7)
+            if S._coros_plan_end(st, w) != recount:
+                fails.append(f"(b) start {st} {w} wk: recorded {S._coros_plan_end(st, w)} vs recount {recount}")
+                break
+    real_dt = S.datetime
+    wed = real_dt(2026, 11, 25, 12, 0, 0)
+
+    class _Wednesday(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return wed.replace(tzinfo=tz) if tz is not None else wed
+
+        @classmethod
+        def today(cls):
+            return wed
+
+    undo = _patch_globals(datetime=_Wednesday)
+    try:
+        r = _stc_coros_push_diff()
+    except Exception as e:
+        r = {"passed": False, "got": f"raised {type(e).__name__}: {e}"}
+    finally:
+        undo()
+    detail["push_diff_on_wednesday"] = {"passed": r.get("passed"), "got": r.get("got")}
+    if not r.get("passed"):
+        fails.append("(c) det/coros-push-diff fails with the clock on a Wednesday")
+    return _st("det", "coros-monday-start",
+               "SH-149: a fresh COROS plan starts on a Monday, where COROS's recorded end and its "
+               "whole-weeks recount agree; the push suite passes on a Wednesday",
+               passed=not fails, expect="Monday start; recorded end = recount; push suite green mid-week",
+               got={"violations": fails or "none", **detail})
+
+
 def _stc_coros_push_diff():
     """§CG push diff — the nightly push must be a NO-OP when nothing changed. Drives the real
     `push_coros` against a faked `_coros_call` (the one function every MCP round-trip goes
@@ -14290,9 +14367,12 @@ def _stc_coros_push_diff():
     import sqlite3 as _sq
     from datetime import date as _d, timedelta as _td
     fails, detail = [], {}
-    today = _d.today()
-    monday = today - _td(days=today.weekday())
-    day = lambda n: (today + _td(days=n)).isoformat()
+    # The app's clock, so a pinned clock pins the test too. A fresh plan starts on a Monday
+    # (SH-149), so the road is laid from that Monday: the limbs read the same on every weekday.
+    today = S.datetime.now().date()
+    base = S._coros_new_plan_start(today)
+    monday = base - _td(days=base.weekday())
+    day = lambda n: (base + _td(days=n)).isoformat()
 
     def build_plan():
         weeks = []
@@ -14328,7 +14408,7 @@ def _stc_coros_push_diff():
                         "isError": False}
             plans = ([{"planId": "424242", "planName": "Sparing Horse", "recordRole": "execution",
                        "editable": True, "status": 1,
-                       "startDate": int(today.strftime("%Y%m%d")), "totalWeeks": 5}]
+                       "startDate": int(base.strftime("%Y%m%d")), "totalWeeks": 5}]
                      if state["created"] else [])
             return {"content": [{"type": "text", "text": S.json.dumps({"plans": plans})}],
                     "isError": False}
@@ -14367,7 +14447,7 @@ def _stc_coros_push_diff():
             fails.append(f"push 1 must not update after creating: {n_calls('updateTrainingPlan')}")
         args = state["created"]
         if args["planInfo"]["totalWeeks"] != 5 \
-                or args["planInfo"]["planStartDate"] != int(today.strftime("%Y%m%d")):
+                or args["planInfo"]["planStartDate"] != int(base.strftime("%Y%m%d")):
             fails.append(f"create planInfo wrong: {args['planInfo']}")
         if sum(p["durationWeeks"] for p in args["phaseInfo"]["periodization"]) != 5:
             fails.append(f"create periodization does not sum to 5: {args['phaseInfo']}")
@@ -14463,7 +14543,7 @@ def _stc_coros_push_diff():
 
         def store_current(plan_id):
             S.set_meta(m, S.COROS_PLAN_META, S.json.dumps({"current": {
-                "plan_id": plan_id, "start": today.isoformat(), "weeks": 5,
+                "plan_id": plan_id, "start": base.isoformat(), "weeks": 5,
                 "hashes": {}, "skipped": []}}))
             m.commit()
 
@@ -25074,6 +25154,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_guide_reps_text(), lambda: _stc_guide_screen_layout(),
                  lambda: _stc_coros_course(), lambda: _stc_finish_hr(), lambda: _stc_coros_plan_days(),
                  lambda: _stc_coros_push_diff(),
+                 lambda: _stc_coros_monday_start(),
                  lambda: _stc_stream_optin(),
                  lambda: _stc_profile_belt_dynamics(), lambda: _stc_activity_belt_fields(db), lambda: _stc_cadence_unit_by_magnitude(db),
                  lambda: _stc_no_shadowed_defs(), lambda: _stc_wrong_axis_signals(),
