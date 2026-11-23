@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.94.1] - 2026-11-23
+
+### Fixed
+
+- **A saved Claude key is now deleted at startup.** The 0.94.0 notes asked you to clear it in Settings before
+  upgrading, but the Settings field is gone and the secrets store refuses keys it no longer lists, so a key
+  saved earlier could not be removed after the upgrade. Startup now deletes it from the private secrets store
+  and logs how many credentials went. Live credentials such as the Runalyze token are not touched. (SH-88)
+- **The retired settings rows are removed from the database at startup.** The three AI switches, the athlete
+  context and the demo's baked narration stayed in the settings table after 0.94.0. The athlete context is free
+  text that can describe the runner's health, in a database the public container also reads. Startup now deletes
+  those rows and keeps every current setting. (SH-88)
+- **The backup push hook still never sees `ANTHROPIC_API_KEY`.** The variable is back in the list of
+  environment entries withheld from the hook, because a host `.env` written before 0.94.0 may still export it.
+  (SH-88)
+
 ## [0.94.0] - 2026-11-23
 
 ### Removed

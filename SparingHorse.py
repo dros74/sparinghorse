@@ -1751,6 +1751,7 @@ def init_db():
                 db.execute("UPDATE adjustments SET active=0 WHERE id=?", (row["id"],))
         except (ValueError, TypeError):
             continue
+    _purge_retired_meta(db)   # SH-88
     # 0.60.4 — the override ledger's denominator moved to the sheet (track_record_override_rescore):
     # rows scored against the old basis go once, and the scan re-writes the weeks that still qualify
     # now rather than at the next nightly pass. The scan is the nightly's own code; a failure here
@@ -2101,6 +2102,35 @@ def _secrets_put(key, value):
             conn.execute("INSERT INTO secret(key,value) VALUES(?,?) "
                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, _enc(value)))
         conn.commit()
+    finally:
+        conn.close()
+
+
+# SH-88 — what the removed language-model layer left behind. `save_secret` refuses a key that is no
+# longer in SECRET_SPEC, so a saved Claude key could not be cleared from the Settings page after the
+# upgrade; startup removes it instead. The meta rows are the three switches, the prompt-only athlete
+# context and the demo's baked narration.
+RETIRED_SECRET_KEYS = ("anthropic_api_key",)
+RETIRED_META_KEYS = ("set:ai_narration", "set:ai_parsing", "set:ai_judgment",
+                     "set:athlete_context", "demo_explain")
+
+
+def _purge_retired_meta(db):
+    """Delete the retired settings rows. Nothing reads them and the Settings page no longer lists
+    them; the athlete context is free text that can describe the runner's health, in the DB the
+    public container shares. Returns how many rows went; the caller commits."""
+    return db.execute("DELETE FROM meta WHERE key IN (%s)" % ",".join("?" * len(RETIRED_META_KEYS)),
+                      RETIRED_META_KEYS).rowcount
+
+
+def _secrets_purge_retired():
+    """Delete retired credentials from the private store. Returns how many rows went."""
+    conn = _secrets_conn()
+    try:
+        cur = conn.execute("DELETE FROM secret WHERE key IN (%s)"
+                           % ",".join("?" * len(RETIRED_SECRET_KEYS)), RETIRED_SECRET_KEYS)
+        conn.commit()
+        return cur.rowcount
     finally:
         conn.close()
 
@@ -7669,6 +7699,12 @@ def _secrets_boot():
             print(f"[secrets] encrypted {n} stored value(s) at rest")
     except Exception as e:
         print(f"[secrets] migration skipped: {e}")
+    try:
+        n = _secrets_purge_retired()
+        if n:
+            print(f"[secrets] removed {n} retired credential(s)")
+    except Exception as e:
+        print(f"[secrets] retired-key cleanup skipped: {e}")
     if DEMO:
         return
     pp = os.environ.get("SH_PASSPHRASE", "")
@@ -11016,7 +11052,8 @@ BACKUP_PUSH = (os.environ.get("SH_BACKUP_PUSH") or "").strip()
 # §BKENV — the push hook runs with the container's whole environment today; drop the secrets that
 # hook has no business seeing (the Runalyze token, passphrase and session/secrets store material)
 # so a compromised or careless hook script cannot exfiltrate them alongside the backup.
-BACKUP_HOOK_ENV_DROP = frozenset({"RUNALYZE_TOKEN", "SH_PASSPHRASE", "SH_SECRET_KEY",
+# The retired Claude key stays listed: a host .env written before SH-88 may still export it.
+BACKUP_HOOK_ENV_DROP = frozenset({"RUNALYZE_TOKEN", "ANTHROPIC_API_KEY", "SH_PASSPHRASE", "SH_SECRET_KEY",
                                    "SH_SECRETS_DB", "SH_SECRETS_KEY_FILE"})
 
 

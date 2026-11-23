@@ -2337,8 +2337,39 @@ def _stc_deterministic_only(db):
         if legacy_health in report["env"]:
             fails.append("a new self-test report still carries the retired environment flag")
         save_selftest_run(mem, report)
+        # Leftovers from an install that used the layer: startup removes the retired settings rows
+        # and keeps every live one.
+        live_key = "set:" + S.SETTINGS_SPEC[0]["key"]
+        for k in S.RETIRED_META_KEYS + (live_key,):
+            mem.execute("INSERT INTO meta(key,value) VALUES(?,?)", (k, "x"))
+        S._purge_retired_meta(mem)
+        left = {r[0] for r in mem.execute("SELECT key FROM meta")}
+        detail["meta_after_purge"] = sorted(left)
+        if left & set(S.RETIRED_META_KEYS) or live_key not in left:
+            fails.append(f"retired settings purge wrong: left {sorted(left)}")
     finally:
         mem.close()
+
+    # A saved retired key cannot be cleared from Settings any more (save_secret refuses unknown
+    # keys), so startup removes it from the private store and leaves the live credentials alone.
+    import shutil, tempfile
+    saved_store = (S.SECRETS_DB, S.SECRETS_KEY_FILE, S._fernet)
+    tmp = S.Path(tempfile.mkdtemp(prefix="sh-retired-"))
+    try:
+        S.SECRETS_DB = tmp / "secrets.db"; S.SECRETS_KEY_FILE = tmp / "secrets.key"; S._fernet = None
+        S._secrets_put(legacy_secret, "sk-retired")
+        S._secrets_put("runalyze_token", "tok-live")
+        gone = S._secrets_purge_retired()
+        detail["retired_secrets_removed"] = gone
+        if S._secrets_get(legacy_secret) is not None or gone != 1:
+            fails.append("a saved retired credential survives startup")
+        if S._secrets_get("runalyze_token") != "tok-live":
+            fails.append("the retired-key cleanup touched a live credential")
+    finally:
+        S.SECRETS_DB, S.SECRETS_KEY_FILE, S._fernet = saved_store
+        shutil.rmtree(tmp, ignore_errors=True)
+    if legacy_secret.upper() not in S.BACKUP_HOOK_ENV_DROP:
+        fails.append("the backup hook would receive a retired key a host may still export")
     return _st("det", "deterministic-only",
                "SH-88: retired routes, settings, secret, health fields, browser state, provider "
                "dependency and self-test status stay absent; deterministic priority, adjustment-clear, "
