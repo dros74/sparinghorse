@@ -52,7 +52,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.94.4"
+ENGINE_VERSION = "0.94.7"
 
 
 def _zones_asof(db, date_iso=None):
@@ -801,6 +801,63 @@ MARATHON_PACE_FRAC = 0.81  # fraction of vVO2max at marathon pace — ONE defini
 RUN_MIN_KM = 2.5   # §JR — no prescribed run below this (my call 2026-07-05, after the ACWR brake
 
 
+def _easy_km(trimp, easy_pace_sec):
+    """The km an easy run sized at `trimp` publishes: the lay rounds TRIMP to 0.1, then to the nearest
+    whole minute, then km to 0.1 (SH-122)."""
+    return round(round(round(trimp, 1) / EASY_TRIMP_PER_MIN) * 60 / easy_pace_sec, 1)
+
+
+def _short_pub_km(trimp, easy_pace_sec, cap=None):
+    """The km a SHORT easy run sized at `trimp` publishes in `_distribute_week`'s lay (SH-122): TRIMP to
+    0.1, clamped to `cap` (TRIMP, to 0.1), whole minutes, km to 0.1, then a minute off at a time while
+    the km is over the cap's own km."""
+    if cap is None:
+        return _easy_km(trimp, easy_pace_sec)
+    mins = round(min(round(trimp, 1), round(cap, 1)) / EASY_TRIMP_PER_MIN)
+    km = round(mins * 60 / easy_pace_sec, 1)
+    cap_km = cap / EASY_TRIMP_PER_MIN * 60.0 / easy_pace_sec
+    while mins > 0 and km > cap_km + 1e-9:
+        mins -= 1
+        km = round(mins * 60 / easy_pace_sec, 1)
+    return km
+
+
+@functools.lru_cache(maxsize=256)
+def _run_pub_trimp(easy_pace_sec):
+    """§JR — the least easy TRIMP whose run PUBLISHES at RUN_MIN_KM or more (SH-122). The lay rounds
+    TRIMP to 0.1, then to the nearest whole minute, then km to 0.1, so the published km is not RUN_MIN_KM's
+    own TRIMP: at 6:10/km, 2.5 km is 15.4 min, which lays as 15 min and publishes 2.4 km; at 6:30/km,
+    15.9 min of TRIMP already lays 16 min and publishes 2.5 km. This walks a 0.01 TRIMP grid up to the
+    first value whose published km reaches RUN_MIN_KM and adds one step, so a share sized at it survives
+    float error and the tie of the 0.1 rounding. The published km never falls as TRIMP rises, so every
+    TRIMP above it publishes at least RUN_MIN_KM."""
+    x = math.floor(0.8 * RUN_MIN_KM * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN * 100) / 100
+    while _easy_km(x, easy_pace_sec) < RUN_MIN_KM - 1e-9:
+        x = round(x + 0.01, 2)
+    return round(x + 0.01, 2)
+
+
+@functools.lru_cache(maxsize=256)
+def _short_cap_pub_trimp(easy_pace_sec):
+    """§JR — the least short-day cap (TRIMP, on a 0.01 grid) under which a short easy run still publishes
+    RUN_MIN_KM (SH-122). A short day held at its cap is laid through `_short_pub_km`: whole minutes, then a
+    minute off while the km is over the cap's own km. Where whole minutes jump past RUN_MIN_KM (at 5:44/km,
+    14 min is 2.4 km and 15 min is 2.6 km), the cap's own km has to reach the larger value, so this sits above
+    RUN_MIN_KM's TRIMP. The published km never falls as the cap rises, so every cap above it publishes
+    RUN_MIN_KM or more."""
+    x = math.floor(0.8 * RUN_MIN_KM * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN * 100) / 100
+    while _short_pub_km(x, easy_pace_sec, x) < RUN_MIN_KM - 1e-9:
+        x = round(x + 0.01, 2)
+    return x
+
+
+def _run_min_trimp(easy_pace_sec):
+    """§JR — the floor the shed test reads: RUN_MIN_KM's own TRIMP, raised to _run_pub_trimp where the
+    rounding would publish a run sized at it under RUN_MIN_KM (SH-122). It never falls, so a week the
+    test kept before keeps its days."""
+    return max(RUN_MIN_KM * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN, _run_pub_trimp(easy_pace_sec))
+
+
 def _vo2_at_v(v):  # Daniels: VO2 cost (ml/kg/min) at velocity v (m/min)
     return -4.60 + 0.182258 * v + 0.000104 * v * v
 
@@ -1471,6 +1528,30 @@ def _av_run_days(n, blocked_offsets):
     return days, n - len(days)
 
 
+def _av_keep(lay, t, av_days, av_frac, breaches):
+    """§AV (SH-122) — the share of the governed charge `t` a week whose away days shed a run keeps.
+    The shed prorate (`av_frac`, the template's runs the days left can hold) assumes the week lays every
+    template run. A thin week whose short days were shed into its long run (§JR) lays that one run, on
+    a day the away days left; the charge `t` is what that run alone fits, so the prorate would only cut
+    the run, and a deep enough cut lays nothing. Such a week keeps the whole charge, provided the same
+    week with no day away fits that charge too (`breaches` passes its lay at `t`): `t` comes from the
+    away week's own search, which can settle a little above the no-away week's, and an away day may never
+    add load. `lay` lays the week at a charge, on the days left, and takes `days_override`/`av_blocked`
+    as keyword overrides; `breaches(sessions, day_trimps, t)` is the lay's ceiling judge. Any other week
+    keeps `av_frac`.
+    (Counting the runs the week would lay with no day away, and keeping the share of those the days
+    left hold, was measured and refused: on 3,334 of 55,296 grid weeks it laid more than the same week
+    with no day away, up to +2.6 km.)"""
+    if av_frac >= 1.0:
+        return 1.0
+    sessions, _ = lay(t)
+    runs = [s for s in sessions if (s.get("km") or 0) > 0 and s.get("kind") not in ("rest", "race")]
+    if len(runs) != 1 or runs[0].get("kind") not in ("long", "long_mp", "easy"):
+        return av_frac
+    home, home_dt = lay(t, days_override=None, av_blocked=None)
+    return av_frac if breaches(home, home_dt, t) else 1.0
+
+
 # Base phase (§6f Step B) — the aerobic-base block after the re-base. A gentle, mostly-under-cap
 # volume ramp (the ACWR governor in generate_block is the hard ceiling regardless), with a 3:1
 # load:recovery mesocycle. Conservative posture: hold the 5-run week (frequency-advance is the
@@ -1706,6 +1787,22 @@ LONG_RUN_MIN_RATIO = 1.15   # below this multiple of the week's longest easy run
 # the head rung on the day the §H1 peak brake pins and cost a live week 6.3 km — see PROJECT_LOG §60.
 EASY_LADDER_STEP = 0.11     # each successive easy day is this much of the longest easy shorter
 EASY_LADDER_FLOOR = 0.15    # ...but never below this fraction of it (the fitted model's own floor)
+
+
+def _ladder_rungs(days, long_idx, slots):
+    """§PRO24 — `slots` (indices into `days`) in rung order: furthest from any long run first, ties to
+    the earlier day. Last week's long run sits on the same slot one week back, and the distance is
+    absolute on both sides (see _distribute_week). The last element is the bottom rung."""
+    prev_long = days[long_idx] - 7
+    return sorted(slots, key=lambda s: (-min(abs(days[s] - prev_long), abs(days[long_idx] - days[s])), days[s]))
+
+
+def _ladder_shares(n):
+    """§PRO24 — the shares of the short-easy pool for `n` rungs, head rung first. They sum to 1, so
+    the ladder moves km between days and never into or out of the week."""
+    lad = [max(EASY_LADDER_FLOOR, 1.0 - EASY_LADDER_STEP * k) for k in range(n)]
+    tot = sum(lad) or 1.0
+    return [x / tot for x in lad]
 
 # §3.1 — biomechanical load axis (Davis, ENGINE_SCIENCE.md §3.1 + §6.1). eq_km = a DAMAGE-EQUIVALENT
 # distance: km × f(pace), f rising steeply with speed because tissue damage ≈ loading cycles(steps) ×
@@ -2681,7 +2778,8 @@ def _long_cap_note(max_bound, wk=None):
 def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, days_override=None,
                      long_km_cap=None, av_blocked=None, q_days=None, long_km_aim=None,
                      free_from=None, ladder=False, fixed_days=None, prev_tail=0, _relay_runs=None,
-                     carve=True, carve_eq_cap=None, carve_basis=None, carve_max_min=None, carve_race_offs=None):
+                     carve=True, carve_eq_cap=None, carve_basis=None, carve_max_min=None, carve_race_offs=None,
+                     jr_lift=False, jr_note=None, jr_rest=False, jr_shed=False):
     """Lay `week_trimp` across the week's runs and converting each session's TRIMP back to
     minutes/km. The POLARIZED split (§6f Step C): a `quality` spec carves a small HARD slice of the
     governed weekly TRIMP for structured work (at zone pace), the rest stays easy/long — so total
@@ -2706,7 +2804,14 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     (§REST, default 0) is the count of consecutive run days ENDING the previous week, so the gate
     also covers the cross-week seam. `_relay_runs` (§REST2, private) is the frequency this lay was
     RE-LAID to by the spread below — it replaces the shape's own `runs` for the layout lookup and is
-    never passed by a caller. Returns (sessions, day_trimps)."""
+    never passed by a caller. `jr_lift` (SH-122, default False) lays a short easy rung by lifting it
+    to the floor instead of resting the week's first short day; `jr_note`, a dict, comes back with
+    `rest` set when this lay rested a day for that reason, so a caller holding the ceiling judge can
+    lay the lift shape too and keep the one that passes (`_jr_try`). On a week whose short-day cap was
+    raised to the floor (a +10% ceiling under about 3 km), `jr_note` comes back with `rest_alt` set, and
+    `jr_rest` lays the week again with its first short day rested. On a thin week whose short days were
+    shed into the long run and one of them survived, `jr_note` comes back with `shed_alt` set, and
+    `jr_shed` lays the week again with every short day shed. Returns (sessions, day_trimps)."""
     from datetime import timedelta
     days = (list(days_override) if days_override is not None
             else list(_run_days(_relay_runs or wk["runs"])))
@@ -2937,6 +3042,8 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # long_w — never raises it — so a set cap can only shrink the long run, never inflate it.
     long_step_capped = False
     cap_short_trimp = None
+    _floor_raised = False                          # SH-122 — the shape cap gave way to the floor
+    _shape_at_ceiling = None                       # SH-122 — the shape cap with the long run at the ceiling
     _gate_blocked = False                          # §REST — did the spacing gate refuse a day?
     if _race_cap_km is not None and easy_budget > 0 and n_short > 0:     # §LRDIST — caution
         _w_race = (max(0.0, _race_cap_km - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN) / easy_budget
@@ -2988,6 +3095,24 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         _shape_trimp = (LONG_RUN_EASY_FRAC * _long_km_laid) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
         if _shape_trimp > 0:
             cap_short_trimp = min(cap_short_trimp, _shape_trimp)
+        # SH-122 — when the +10% ceiling is under about 3 km (a recent longest run under about 2.7 km), the
+        # shape cap holds every short day under RUN_MIN_KM even with the long run at the ceiling, so no easy
+        # day of the week can be a real run. There the shape cap gives way to the least cap that publishes
+        # RUN_MIN_KM, and only as far as the ceiling (or a race's limit) allows: where the ceiling itself
+        # cannot publish RUN_MIN_KM the cap stays and so do the short runs. The long run is then no longer
+        # than the easy days, and _mark_load_integrity's flat check says the week has no long run. A week
+        # whose ceiling is higher but whose long run was laid short (a thin week) keeps the shape cap: its
+        # long run has room to grow, and pinning the easy days at the floor there drops volume and the long
+        # run with it; §JR below sheds its short days into the long run instead. Only ever raises the cap;
+        # taper weeks keep it (the floor does not apply there).
+        _shape_at_ceiling = min(_pro9_short_trimp, LONG_RUN_EASY_FRAC * long_km_cap * easy_pace_sec / 60.0
+                                * EASY_TRIMP_PER_MIN)
+        if (not _is_taper(wk)
+                and _short_pub_km(cap_short_trimp, easy_pace_sec, cap_short_trimp) < RUN_MIN_KM - 1e-9
+                and _short_pub_km(_shape_at_ceiling, easy_pace_sec, _shape_at_ceiling) < RUN_MIN_KM - 1e-9):
+            _floor_cap = min(_pro9_short_trimp, _short_cap_pub_trimp(easy_pace_sec))
+            if _short_pub_km(_floor_cap, easy_pace_sec, _floor_cap) >= RUN_MIN_KM - 1e-9:
+                cap_short_trimp, _floor_raised = max(cap_short_trimp, _floor_cap), True
         short_budget = easy_budget * (1 - long_w)
         if cap_short_trimp > 0:
             _need = short_budget / cap_short_trimp
@@ -3040,7 +3165,9 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
                                             prev_tail=prev_tail, _relay_runs=len(_tpl),
                                             carve=carve, carve_eq_cap=carve_eq_cap,
                                             carve_basis=carve_basis, carve_max_min=carve_max_min,
-                                            carve_race_offs=carve_race_offs)
+                                            carve_race_offs=carve_race_offs,
+                                            jr_lift=jr_lift, jr_note=jr_note, jr_rest=jr_rest,
+                                            jr_shed=jr_shed)
             free = [d for d in range(7) if d not in set(days)
                     and d not in (av_blocked or ())    # unused weekdays for extra easy runs (§AV:
                     #                                    an away day can never gain a run)
@@ -3102,11 +3229,13 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # five stubs). Normal weeks never trip it; the quality slots are untouched.
     # taper is EXEMPT: race-week leg-looseners are deliberately tiny — a 2km shakeout before a race
     # is a real prescription, not a junk run (same reasoning as _mark_load_integrity's exemption)
-    min_tr = 0.0 if _is_taper(wk) else \
-        RUN_MIN_KM * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
+    min_tr = 0.0 if _is_taper(wk) else _run_min_trimp(easy_pace_sec)
     if 0 < easy_budget * long_w < min_tr and long_idx in easy_slots:
         easy_slots = [long_idx]                              # even the LONG's share is a stub —
         n_short = 0                                          # one honest run takes the whole budget
+    # SH-122 — this test reads the MEAN share. The §PRO24 ladder laid further down does not split
+    # evenly (its bottom rung gets 94 % of the mean share with two short days, 62 % with six), so the
+    # ladder's own step below holds the floor rung by rung.
     while n_short > 0 and easy_budget * (1 - long_w) / n_short < min_tr:
         drop = max((i for i in easy_slots if i != long_idx), key=lambda i: days[i])
         easy_slots.remove(drop)
@@ -3117,6 +3246,44 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # hard ceiling governed the straddle remainder to nothing, and the card counted the stub as a
     # run). A zero budget lays NOTHING — taper included, a 0-km "leg-loosener" is no prescription
     # at all — and a positive budget below one honest run sheds the collapsed long slot too.
+    # SH-122 — A THIN WEEK'S STUB GOES TO THE LONG RUN. The loop above reads the mean share of the pool,
+    # but a short day is laid at most at the cap in force. On a thin week whose long run was laid short
+    # that cap is §PRO21's shape cap (LONG_RUN_EASY_FRAC of the long run laid), and it publishes under
+    # RUN_MIN_KM: every surviving short day is a stub, and the pool above the cap is dropped. The long run
+    # is short because its share was sized for the template's short days, not for the ones left after
+    # the shed. When the ceiling leaves room (the shape cap at the ceiling publishes RUN_MIN_KM; under a
+    # lower ceiling the raise above takes the week), shed the short days one at a time, the same day the
+    # loop above would drop, and give each one's share of the pool to the long run, up to §PRO9's
+    # ceiling. The shape cap is read again from the longer long run, and the shedding stops once a short
+    # day at that cap publishes RUN_MIN_KM. With no short day left the long run takes the whole easy
+    # budget, held at the ceiling by `long_only_cap_tr` below, as in §JR's collapse. Taper weeks are
+    # exempt (`min_tr` is 0 there).
+    # A short day that survives is larger than the stub it replaces, and the long run is longer, so the
+    # lay can lift §H1's in-week peak where the stubs fitted under it. The governor's search assumes a
+    # larger charge is always harder to fit (SH-150), so a lay that breaches at one charge can cut a week
+    # that fits at a larger one. So when a short day survives, `jr_note` gets `shed_alt`, and `jr_shed`
+    # lays the week with every short day shed (the long run alone, the lightest shape); `_jr_try` lays
+    # it after the other shapes breach.
+    if (min_tr > 0 and n_short > 0 and _shape_at_ceiling is not None and not _floor_raised
+            and long_idx in easy_slots
+            and _short_pub_km(cap_short_trimp, easy_pace_sec, cap_short_trimp) < RUN_MIN_KM - 1e-9
+            and _short_pub_km(_shape_at_ceiling, easy_pace_sec, _shape_at_ceiling) >= RUN_MIN_KM - 1e-9):
+        if jr_shed:
+            easy_slots, n_short = [long_idx], 0
+        _w_ceil = (max(0.0, long_km_cap - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN) / easy_budget
+        while (n_short > 0
+               and _short_pub_km(cap_short_trimp, easy_pace_sec, cap_short_trimp) < RUN_MIN_KM - 1e-9):
+            _share = (1 - long_w) / n_short
+            easy_slots.remove(max((i for i in easy_slots if i != long_idx), key=lambda i: days[i]))
+            n_short -= 1
+            if long_w + _share >= _w_ceil - 1e-12:
+                long_step_capped = True
+            long_w = min(long_w + _share, _w_ceil)
+            _long_km_laid = (easy_budget * long_w / EASY_TRIMP_PER_MIN) * 60.0 / easy_pace_sec + mp_km
+            cap_short_trimp = min(_pro9_short_trimp, LONG_RUN_EASY_FRAC * _long_km_laid * easy_pace_sec
+                                  / 60.0 * EASY_TRIMP_PER_MIN)
+        if n_short and jr_note is not None:
+            jr_note["shed_alt"] = True
     if easy_budget <= 1e-9:
         easy_slots, n_short = [], 0
     elif long_idx in easy_slots and n_short == 0 and easy_budget < min_tr:
@@ -3188,35 +3355,101 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # week the long slot is not always the last calendar day — a day landing AFTER it must read as
     # 1 day from a long run, not −1 (which would sort it to the HEAD of the ladder, the exact opposite
     # of the recovery principle).
-    _prev_long_off = days[long_idx] - 7        # last week's long run, same slot, one week back
-    _short_slots.sort(key=lambda s: (-min(abs(days[s] - _prev_long_off),
-                                          abs(days[long_idx] - days[s])), days[s]))
-    _lad = [max(EASY_LADDER_FLOOR, 1.0 - EASY_LADDER_STEP * k) for k in range(len(_short_slots))]
-    _lad_tot = sum(_lad) or 1.0
-    short_w = {s: _lad[k] / _lad_tot for k, s in enumerate(_short_slots)}
-    # ⚠⚠ THE LADDER MUST NOT SPILL VOLUME THROUGH §PRO9'S PER-DAY CLAMP. A uniform split either cleared
-    # `cap_short_trimp` on every short day or on none; a ladder puts its HEAD above the clamp first —
-    # and the clamp is a `min()` that DROPS the excess on the floor. Measured on my 2026-08-03 week
-    # before this guard: 30.7 → 22.0 km and the long run gone, because the clipped head was never
-    # given back. WATER-FILL instead: peg the breaching days at the cap and redistribute their surplus
-    # across the rest, repeating until nothing breaches (redistribution can push a survivor over too).
-    if cap_short_trimp is not None and n_short > 0:
-        _pool = easy_budget * (1 - long_w)
-        if _pool > 0:
-            _cap_w, _free = cap_short_trimp / _pool, set(short_w)
-            for _ in range(len(short_w) + 1):
-                _over = [s for s in _free if short_w[s] > _cap_w + 1e-12]
+    # The order and the shares live in _ladder_rungs and _ladder_shares (SH-122).
+    _short_slots = _ladder_rungs(days, long_idx, _short_slots)
+    _pool = easy_budget * (1 - long_w)
+
+    def _ladder_w(slots):
+        w = dict(zip(slots, _ladder_shares(len(slots))))
+        # ⚠⚠ THE LADDER MUST NOT SPILL VOLUME THROUGH §PRO9'S PER-DAY CLAMP. A uniform split either cleared
+        # `cap_short_trimp` on every short day or on none; a ladder puts its HEAD above the clamp first —
+        # and the clamp is a `min()` that DROPS the excess on the floor. Before this guard a laid week
+        # lost km and its long run, because the clipped head was never given back. WATER-FILL instead: peg the breaching days at the cap and redistribute their surplus
+        # across the rest, repeating until nothing breaches (redistribution can push a survivor over too).
+        if cap_short_trimp is not None and slots and _pool > 0:
+            _cap_w, _free = cap_short_trimp / _pool, set(w)
+            for _ in range(len(w) + 1):
+                _over = [s for s in _free if w[s] > _cap_w + 1e-12]
                 if not _over:
                     break
-                _spill = sum(short_w[s] - _cap_w for s in _over)
+                _spill = sum(w[s] - _cap_w for s in _over)
                 for s in _over:
-                    short_w[s] = _cap_w
+                    w[s] = _cap_w
                     _free.discard(s)
-                _room = sum(short_w[s] for s in _free)
+                _room = sum(w[s] for s in _free)
                 if not _free or _room <= 0:
                     break                       # every day is at the cap — the week genuinely cannot
                 for s in _free:                 # hold it, and §PRO9's ceiling outranks the shape
-                    short_w[s] += _spill * short_w[s] / _room
+                    w[s] += _spill * w[s] / _room
+        return w
+    short_w = _ladder_w(_short_slots)
+    # SH-122 — the floor, rung by rung. §JR's mean test above guarantees the pool holds every short day
+    # at the floor, but the ladder's bottom rungs sit under the mean, so a rung can still publish under
+    # RUN_MIN_KM. The step reads the shares the lay will use (after the water-fill) through the lay's own
+    # rounding and its minute step under the cap (`_short_pub_km`), so a week whose runs all publish at
+    # RUN_MIN_KM or more is laid as before. For a rung that would publish under it:
+    #   · if it is the week's FIRST short day (on the usual layout the day after last week's long run),
+    #     the day rests and the ladder is laid again over the days left, but only when those days can
+    #     take its share without passing §PRO9's cap, so the week's load is kept;
+    #   · otherwise every rung under the least TRIMP that publishes RUN_MIN_KM is lifted to it and the
+    #     other rungs give up the same fraction of their excess over it, which keeps the ladder's order
+    #     and the week's total.
+    # Neither shape is right for every week. Resting the first day takes load off the start of the
+    # week, but its share moves to the days after it; when that lifts §H1's in-week peak over the hard
+    # cap, the governor cuts the week, at worst to the long run alone. This lay cannot see the peak, so
+    # it lays the rest shape and says so in `jr_note`, and lays the lift shape when `jr_lift` asks;
+    # `_max_week_trimp` and `_lay_within_ceiling` judge both and keep the one that passes.
+    # When a short day held AT the cap cannot publish RUN_MIN_KM (the cap's whole minutes fall under it:
+    # §PRO9's ceiling or a race's limit is that low; under a low ceiling the shape cap gave way above, and
+    # on a thin week whose ceiling is higher §JR shed the short days into the long run), no short day can
+    # meet the floor, and the step leaves that week as it was.
+    # SH-122 — on a week whose cap was raised to the floor every short day sits at about RUN_MIN_KM, so
+    # the governor's search cannot shorten the week's first easy run when §H1's in-week peak binds on
+    # it: the run is either at the floor or gone, and the search used to fall back to the long run
+    # alone. The alternative shape rests the first short day (its share goes to the other short days,
+    # up to the cap; with no other short day the long run takes the budget up to §PRO9's ceiling, as
+    # in §JR's collapse); `_jr_try` lays it after the other shapes breach.
+    if _floor_raised and short_w:
+        if jr_rest:
+            _first = min(short_w, key=lambda s: days[s])
+            easy_slots.remove(_first)
+            n_short -= 1
+            _short_slots = [s for s in _short_slots if s != _first]
+            short_w = _ladder_w(_short_slots)
+            if n_short == 0 and long_idx in easy_slots:
+                long_only_cap_tr = max(0.0, long_km_cap - mp_km) * easy_pace_sec / 60.0 * EASY_TRIMP_PER_MIN
+                if long_only_cap_tr < easy_budget:
+                    long_step_capped = True
+        elif jr_note is not None:
+            jr_note["rest_alt"] = True
+    _pub_tr = 0.0 if _is_taper(wk) else _run_pub_trimp(easy_pace_sec)
+    if short_w and _pool > 0 and _pub_tr > 0 and (
+            cap_short_trimp is None
+            or _short_pub_km(cap_short_trimp, easy_pace_sec, cap_short_trimp) >= RUN_MIN_KM - 1e-9):
+        def _short_of(s):
+            return _short_pub_km(_pool * short_w[s], easy_pace_sec, cap_short_trimp) < RUN_MIN_KM - 1e-9
+        while any(_short_of(s) for s in short_w):
+            _first = min(short_w, key=lambda s: days[s])
+            _left = len(short_w) - 1
+            if not jr_lift and _short_of(_first) and _left > 0 \
+                    and (cap_short_trimp is None or _pool <= _left * cap_short_trimp + 1e-9):
+                easy_slots.remove(_first)
+                n_short -= 1
+                _short_slots = [s for s in _short_slots if s != _first]
+                short_w = _ladder_w(_short_slots)
+                if jr_note is not None:
+                    jr_note["rest"] = True
+                continue
+            _floor_w = _pub_tr / _pool    # a cap a hair under it clamps the lift to the cap, which the
+            #                               gate above has shown publishes RUN_MIN_KM
+            _low = {s for s in short_w if short_w[s] < _floor_w}
+            _deficit = sum(_floor_w - short_w[s] for s in _low)
+            _excess = sum(short_w[s] - _floor_w for s in short_w if s not in _low)
+            if _excess > 0:
+                _keep = max(0.0, 1.0 - _deficit / _excess)
+                for s in short_w:
+                    short_w[s] = _floor_w if s in _low else _floor_w + (short_w[s] - _floor_w) * _keep
+            break
     # strides land on the freshest-legs day: the short easy slot furthest (max-min day distance)
     # from every heavy session — this week's long run, each quality day, and last week's long one
     # slot back. The old rule ("the first easy run, as in the re-base") predates base-week quality
@@ -3720,22 +3953,55 @@ def _lay_swap_peak(original, total, breaches, swap):
     return (sessions, dt, moves) if not breaches(sessions, dt, total) else None
 
 
+def _jr_try(lay, t, breaches, jr=False, shapes=None):
+    """SH-122 — lay the week at `t`. When `jr` is set, `lay` takes `_distribute_week`'s `jr_note`,
+    `jr_lift` and `jr_rest`: a lay that rested a short day and breaches is laid again lifting the short
+    rungs instead, a week whose short-day cap was raised to the floor is laid again with its first
+    short day rested, and a thin week that kept a short day after §JR shed the others into its long run
+    is laid again as the long run alone, each when the shapes before it breach. Returns the first lay
+    that passes `breaches` (None when none does) and every lay tried, in that order; `shapes`, a list,
+    gets the keyword arguments of each lay tried."""
+    note = {}
+    tried = [lay(t, jr_note=note) if jr else lay(t)]
+    kws = [{}]
+    if not breaches(*tried[0], t):
+        passed = tried[0]
+    else:
+        passed = None
+        for flag, kw in (("rest", {"jr_lift": True}), ("rest_alt", {"jr_lift": True, "jr_rest": True}),
+                         ("shed_alt", {"jr_shed": True})):
+            if note.get(flag):
+                tried.append(lay(t, **kw))
+                kws.append(kw)
+                if not breaches(*tried[-1], t):
+                    passed = tried[-1]
+                    break
+    if shapes is not None:
+        shapes.extend(kws)
+    return passed, tried
+
+
 # SH-112/SH-113/SH-120 — move a peak day's session to a later legal rest day before
 # reducing volume; every other breach and every failed swap takes the original 1% steps.
-def _lay_within_ceiling(lay, total, breaches, swap=None):
-    original = lay(total)
-    if total <= 0 or not breaches(*original, total):
-        return *original, total, False, []
+# SH-122 — `jr` (see _jr_try): both shapes of a short rung are tried at the same total before a
+# move, and at each step before the next.
+def _lay_within_ceiling(lay, total, breaches, swap=None, jr=False):
+    if total <= 0:
+        return *(lay(total, jr_note={}) if jr else lay(total)), total, False, []
+    passed, tried = _jr_try(lay, total, breaches, jr)
+    if passed is not None:
+        return *passed, total, False, []
     if swap is not None:
-        moved = _lay_swap_peak(original, total, breaches, swap)
-        if moved is not None:
-            return *moved[:2], total, False, moved[2]
+        for original in tried:
+            moved = _lay_swap_peak(original, total, breaches, swap)
+            if moved is not None:
+                return *moved[:2], total, False, moved[2]
     for k in range(1, int(1 / LAY_STEP_FRAC) + 1):
         t = total * (1 - k * LAY_STEP_FRAC)
-        candidate = lay(t)
-        if not breaches(*candidate, t):
-            return *candidate, t, True, []
-    return *original, total, False, []
+        passed, _ = _jr_try(lay, t, breaches, jr)
+        if passed is not None:
+            return *passed, t, True, []
+    return *tried[0], total, False, []
 
 
 def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_from=None,
@@ -3785,25 +4051,35 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
         # week nobody ever ran. Latent while the long cap rarely bound; §PRO18's 0.30 doctrine share
         # makes it bind often, and it surfaced as the eased ride_cap not holding (three weeks at
         # flat 1.16 against a 1.15 cap). One distribution, evaluated once.
-        _sess, dt = _distribute_week(wk, _date(start), mid, easy_pace_sec, zones,
-                                     days_override=days_override, av_blocked=av_blocked,
-                                     q_days=q_days, long_km_cap=long_km_cap,
-                                     ladder=ladder,         # §PRO24 — §PRO17's rule: search the week
-                                     #                      that will actually be laid, ladder and all
-                                     free_from=free_from,      # §STRAD3 — …and only the days it may
-                                     long_km_aim=long_km_aim,  # place, at the long-run size it aims for
-                                     fixed_days=fixed_days, prev_tail=prev_tail,   # §REST — and its
-                                     #                                                spacing gate too
-                                     carve=False)   # §ROT — the week is sized without the threshold
+        def _lay(t, **jr):
+            return _distribute_week(wk, _date(start), t, easy_pace_sec, zones,
+                                    days_override=days_override, av_blocked=av_blocked,
+                                    q_days=q_days, long_km_cap=long_km_cap,
+                                    ladder=ladder,         # §PRO24 — §PRO17's rule: search the week
+                                    #                      that will actually be laid, ladder and all
+                                    free_from=free_from,      # §STRAD3 — …and only the days it may
+                                    long_km_aim=long_km_aim,  # place, at the long-run size it aims for
+                                    fixed_days=fixed_days, prev_tail=prev_tail,   # §REST — and its
+                                    #                                                spacing gate too
+                                    carve=False, **jr)   # §ROT — the week is sized without the threshold
         #   run: the run is TRIMP-neutral, so every axis but eq_km reads the same either way, and the
         #   final lay fits the run inside this week's eq ceiling (`carve_eq_cap`) or leaves the day
         #   easy. Searching the carved lay instead made the run's eq step a cliff the search parked
         #   under, and let its km saving buy the week more TRIMP under §PRO23's coupling.
-        _bad = _lay_breaches(ctl, atl, wk, start, _sess, dt, cap, mid, roll_from=roll_from,
-                             ramp_max=ramp_max, soft_ctl_floor=soft_ctl_floor, prog_floor=prog_floor,
-                             shape_neutral=shape_neutral, session_eq_cap=session_eq_cap,
-                             week_eq_cap=week_eq_cap, long_km_cap=long_km_cap,
-                             actual_floor=actual_floor, lived_trimps=lived_trimps)
+
+        def _judge(sess, day_trimps, t):
+            return _lay_breaches(ctl, atl, wk, start, sess, day_trimps, cap, t, roll_from=roll_from,
+                                 ramp_max=ramp_max, soft_ctl_floor=soft_ctl_floor, prog_floor=prog_floor,
+                                 shape_neutral=shape_neutral, session_eq_cap=session_eq_cap,
+                                 week_eq_cap=week_eq_cap, long_km_cap=long_km_cap,
+                                 actual_floor=actual_floor, lived_trimps=lived_trimps)
+        # SH-122 — a charge passes when either shape of a short rung passes (_jr_try), the rule the
+        # final lay (`_lay_within_ceiling`) keeps; the held test below reads the shape that passed.
+        _shapes = []
+        _passed, _tried = _jr_try(_lay, mid, _judge, jr=True, shapes=_shapes)
+        _bad = _passed is None
+        _sess, dt = _tried[0] if _bad else _passed
+        _kw = {} if _bad else _shapes[next(i for i, x in enumerate(_tried) if x is _passed)]
         # §REST — the HELD bound (see the docstring): the search may only call a week absorbed when
         # its lay STOPS absorbing charge. An absolute shed test (mid > held + tol) misfires twice:
         # on the §JR-collapse/quality-floor decoupling (the pre-existing contract — det/regime-plan's
@@ -3822,7 +4098,7 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
                                         days_override=days_override, av_blocked=av_blocked,
                                         q_days=q_days, long_km_cap=long_km_cap,
                                         ladder=ladder, fixed_days=fixed_days, prev_tail=prev_tail,
-                                        carve=False)   # §ROT — as above
+                                        carve=False, **_kw)   # §ROT — as above
             held_bad = sum(dt9.values()) >= sum(dt.values()) - 1.0
         if held_bad or _bad:
             hi = mid
@@ -5210,13 +5486,32 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     # collapsed the days ahead into one 7.7 km run, peak 1.338)
                     wk_intent_trimp = _full_trimp
                     wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
+            _full_lay = lambda t, **kw: _distribute_week(
+                wk, wk_start_d, t, easy_pace_sec, (None if forced_deload else zones), **{   # §PULL — §PRO6/E
+                    "days_override": av_days, "av_blocked": av_off,
+                    "long_km_cap": long_km_cap, "ladder": assertive,   # §PRO24
+                    "prev_tail": prev_tail,   # §REST
+                    "carve_eq_cap": _bio_cap,   # §ROT — the ceiling Monday's lay had
+                    "carve_race_offs": _race_offsets(race, wk_start_d), **kw})
+            # SH-112 — the stepped total is Monday's decision, judged on Monday's own lay (`av_days`,
+            # which §REST2 may re-lay). SH-104 — keep that final lay: re-distributing it on the template's
+            # days can discard a frequency re-lay or lighten the week. The remainder takes the actual days.
+            full_judge = dict(ctl=ws_ctl, atl=ws_atl, wk=wk, start=wk_start, cap=eff_cap,
+                              ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
+                              prog_floor=(_prog if assertive and not _is_taper(wk) else None),
+                              shape_neutral=assertive, session_eq_cap=_session_eq_cap,
+                              week_eq_cap=_bio_cap, long_km_cap=long_km_cap, actual_floor=None)
+            full_breaches = lambda sess, day_trimps, t: _lay_breaches(
+                sess=sess, dt=day_trimps, charge=t, **full_judge)
             if av_frac < 1.0:
                 # §AV (SH-74) — Monday's lay scales the governed week by the shed prorate, on every
                 # regime and on taper weeks too; without it `full` spread the un-shed week over the
-                # days left and the days ahead grew from the second day of an away week on.
-                wk_intent_trimp *= av_frac
+                # days left and the days ahead grew from the second day of an away week on. SH-122 —
+                # Monday's share (_av_keep), read at Monday's charge on Monday's lay and judge.
+                _keep = _av_keep(_full_lay, _full_trimp, av_days, av_frac, full_breaches)
+                wk_intent_trimp *= _keep
                 wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
-                _full_trimp *= av_frac
+                _full_trimp *= _keep
             # §PRO15 — the long run's aim for THIS week: the distance the full-week path below would
             # lay at this intent. The remainder is governed as a share of what is LEFT, so without an
             # aim an over-run early week demotes its long run proportionally — and because the §PRO9
@@ -5229,27 +5524,13 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 _lw = min((wk["long"] / wk["km"]) if wk["km"] else 0.0,
                           _long_share_cap(wk, zones))      # §PRO26
                 long_km_aim = _lw * wk_intent_km
-            # SH-112 — the stepped total is Monday's decision, judged on Monday's own lay (`av_days`,
-            # which §REST2 may re-lay). SH-104 — keep that final lay: re-distributing it on the template's
-            # days can discard a frequency re-lay or lighten the week. The remainder takes the actual days.
-            full_judge = dict(ctl=ws_ctl, atl=ws_atl, wk=wk, start=wk_start, cap=eff_cap,
-                              ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
-                              prog_floor=(_prog if assertive and not _is_taper(wk) else None),
-                              shape_neutral=assertive, session_eq_cap=_session_eq_cap,
-                              week_eq_cap=_bio_cap, long_km_cap=long_km_cap, actual_floor=None)
             full, _full_dt, _full_trimp, _full_stepped, _full_moves = _lay_within_ceiling(
-                lambda t: _distribute_week(wk, wk_start_d, t, easy_pace_sec,
-                                           (None if forced_deload else zones),   # §PULL — §PRO6/E
-                                           days_override=av_days, av_blocked=av_off,
-                                           long_km_cap=long_km_cap, ladder=assertive,   # §PRO24
-                                           prev_tail=prev_tail,   # §REST
-                                           carve_eq_cap=_bio_cap,   # §ROT — the ceiling Monday's lay had
-                                           carve_race_offs=_race_offsets(race, wk_start_d)),
+                _full_lay,
                 _full_trimp,
-                lambda sess, day_trimps, t: _lay_breaches(
-                    sess=sess, dt=day_trimps, charge=t, **full_judge),
+                full_breaches,
                 swap=dict(judge=full_judge, av_blocked=av_off, prev_tail=prev_tail,
-                          race_offsets=_race_offsets(race, wk_start_d), adjust=adjust))
+                          race_offsets=_race_offsets(race, wk_start_d), adjust=adjust),
+                jr=True)   # SH-122 — Monday's choice of shape, made again
             offsets = sorted((_date(s["date"]) - wk_start_d).days for s in full
                              if (s.get("kind") or "") != "rest" and (s.get("km") or 0) > 0)
             rem = [o for o in offsets if o > today_off or (o == today_off and not _today_run)]
@@ -5314,24 +5595,28 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                                  days_override=av_days, av_blocked=av_off,
                                                  actual_floor=None, ladder=assertive, prev_tail=prev_tail)
                     _r_chosen = _r_allowed if (assertive and not is_down) else min(intent_trimp, _r_allowed)
-                    if av_frac < 1.0:
-                        _r_chosen *= av_frac
-                    if _r_eroded or _r_bio_over or forced_deload or _is_taper(wk):   # SH-105
-                        _r_chosen = min(_r_chosen, _r_pre)
+                    _r_lay = lambda t, **kw: _distribute_week(wk, wk_start_d, t, easy_pace_sec, None, **{
+                        "days_override": av_days, "av_blocked": av_off,
+                        "long_km_cap": long_km_cap,
+                        "ladder": assertive, "prev_tail": prev_tail, **kw})
                     rescue_judge = dict(ctl=ws_ctl, atl=ws_atl, wk=wk, start=wk_start, cap=eff_cap,
                                         ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
                                         shape_neutral=assertive, session_eq_cap=_session_eq_cap,
                                         week_eq_cap=_bio_cap, long_km_cap=long_km_cap, actual_floor=None)
+                    _r_breaches = lambda sess, day_trimps, t: _lay_breaches(
+                        sess=sess, dt=day_trimps, charge=t, **rescue_judge)
+                    if av_frac < 1.0:
+                        _r_chosen *= _av_keep(_r_lay, _r_chosen, av_days, av_frac,   # SH-122 — as Monday's
+                                              _r_breaches)
+                    if _r_eroded or _r_bio_over or forced_deload or _is_taper(wk):   # SH-105
+                        _r_chosen = min(_r_chosen, _r_pre)
                     full, _full_dt, _r_chosen, _r_stepped, _r_moves = _lay_within_ceiling(
-                        lambda t: _distribute_week(wk, wk_start_d, t, easy_pace_sec, None,
-                                                   days_override=av_days, av_blocked=av_off,
-                                                   long_km_cap=long_km_cap,
-                                                   ladder=assertive, prev_tail=prev_tail),
+                        _r_lay,
                         _r_chosen,
-                        lambda sess, day_trimps, t: _lay_breaches(
-                            sess=sess, dt=day_trimps, charge=t, **rescue_judge),
+                        _r_breaches,
                         swap=dict(judge=rescue_judge, av_blocked=av_off, prev_tail=prev_tail,
-                                  race_offsets=_race_offsets(race, wk_start_d), adjust=adjust))
+                                  race_offsets=_race_offsets(race, wk_start_d), adjust=adjust),
+                        jr=True)   # SH-122
                     _full_stepped = _full_stepped or _r_stepped
                     _full_moves = _r_moves
                     offsets = sorted((_date(s["date"]) - wk_start_d).days for s in full
@@ -5635,13 +5920,14 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     # rather than over-prescribing past the charge (§6o-B's contract wins).
                     _easy_only = bool(q_ahead and sum(dt.values()) > chosen + 1.0)
 
-                    def _remainder_lay(t):
+                    def _remainder_lay(t, **jr):
                         if _easy_only:
                             return _distribute_week(wk, wk_start_d, t, easy_pace_sec, None,
                                                     days_override=rem, av_blocked=av_off,
                                                     long_km_cap=long_km_cap, long_km_aim=long_km_aim,
                                                     free_from=_free_from,   # §PRO24 — no ladder (remainder)
-                                                    fixed_days=elapsed_offs, prev_tail=prev_tail)   # §REST
+                                                    fixed_days=elapsed_offs, prev_tail=prev_tail,   # §REST
+                                                    **jr)
                         return _distribute_week(wk, wk_start_d, t, easy_pace_sec, use_zones,
                                                 days_override=rem, av_blocked=av_off, q_days=q_ahead,
                                                 long_km_cap=long_km_cap, long_km_aim=long_km_aim,
@@ -5649,7 +5935,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                                 fixed_days=elapsed_offs, prev_tail=prev_tail,   # §REST
                                                 carve=_full_thu is not None, carve_eq_cap=_rem_eq_cap,
                                                 carve_basis=wk_intent_trimp, carve_max_min=_full_thu,
-                                                carve_race_offs=_race_offsets(race, wk_start_d))
+                                                carve_race_offs=_race_offsets(race, wk_start_d), **jr)
 
                     remainder_judge = dict(
                         ctl=ctl, atl=atl, wk=wk, start=wk_start, cap=ACWR_SOFT,
@@ -5663,7 +5949,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                             sess=sess, dt=day_trimps, charge=t, **remainder_judge),
                         swap=dict(judge=remainder_judge, av_blocked=av_off,
                                   fixed_days=elapsed_offs, prev_tail=prev_tail, free_from=_free_from,
-                                  race_offsets=_race_offsets(race, wk_start_d), adjust=adjust))
+                                  race_offsets=_race_offsets(race, wk_start_d), adjust=adjust),
+                        jr=True)   # SH-122
                 if long_held:
                     # §LRH — the session says so, in a field the card and the dets both read; the note
                     # stays the session's own (a long_mp's structure string is the card's to trim).
@@ -5975,12 +6262,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             chosen = min(target, allowed)
         else:
             chosen = min(intent_trimp, allowed)        # caution (or assertive taper) — designed shape
-        if av_frac < 1.0:
-            chosen *= av_frac    # §AV — shed days take their load with them: a travel week is honestly
-            #                      LIGHTER, never the full budget crammed into the surviving days
         # §PRO6/E — a forced deload is a genuine recovery week: strip quality (pure easy), so a
         # tissue-protection deload never prescribes the highest-stress interval session.
         wk_zones = None if forced_deload else zones
+        week_lay = lambda t, **kw: _distribute_week(wk, _date(wk_start), t, easy_pace_sec, wk_zones, **{
+            "long_km_cap": long_km_cap, "days_override": av_days, "av_blocked": av_off,
+            "ladder": assertive, "prev_tail": prev_tail,   # §PRO24/§REST
+            "carve_eq_cap": bio_cap,   # §ROT — the run fits the week's eq ceiling
+            "carve_race_offs": _race_offsets(race, wk_start),   # …and keeps off races
+            **kw})
         # §PRO9 — long-run progression cap (assertive-only; caution passes None ⇒ byte-identical). The
         # baseline is the longest run of the trailing LONG_RUN_STEP_WINDOW weeks (recent actuals seeded +
         # this block's earlier weeks). The cap applies to EVERY week (down/taper included): it only ever
@@ -5994,17 +6284,19 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                          ramp_max=ramp, soft_ctl_floor=soft_ctl_floor, prog_floor=prog,
                          shape_neutral=assertive, session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
                          long_km_cap=long_km_cap, actual_floor=act_floor)
+        week_judge = lambda sess, day_trimps, t: _lay_breaches(sess=sess, dt=day_trimps, charge=t, **lay_judge)
+        if av_frac < 1.0:
+            # §AV — shed days take their load with them: a travel week is LIGHTER, never the full budget
+            # crammed into the surviving days. SH-122 — a week laid as its long run alone keeps the whole
+            # charge when the week with no day away fits it too (_av_keep).
+            chosen *= _av_keep(week_lay, chosen, av_days, av_frac, week_judge)
         sessions, dt, chosen, lay_stepped, lay_moves = _lay_within_ceiling(
-            lambda t: _distribute_week(wk, _date(wk_start), t, easy_pace_sec, wk_zones,
-                                       long_km_cap=long_km_cap, days_override=av_days, av_blocked=av_off,
-                                       ladder=assertive, prev_tail=prev_tail,   # §PRO24/§REST
-                                       carve_eq_cap=bio_cap,   # §ROT — the run fits the week's eq ceiling
-                                       carve_race_offs=_race_offsets(race, wk_start)),   # …and keeps off races
+            week_lay,
             chosen,
-            lambda sess, day_trimps, t: _lay_breaches(
-                sess=sess, dt=day_trimps, charge=t, **lay_judge),
+            week_judge,
             swap=dict(judge=dict(lay_judge, actual_floor=None), av_blocked=av_off, prev_tail=prev_tail,
-                      race_offsets=_race_offsets(race, wk_start), adjust=adjust))
+                      race_offsets=_race_offsets(race, wk_start), adjust=adjust),
+            jr=True)   # SH-122 — rest or lift a short rung, whichever passes
         sessions = _uncarve_eased(sessions, adjust, wk, easy_pace_sec)   # §ROT — before the check-in eases it
         adjusted = _apply_adjustment(sessions, dt, adjust)  # mutates copies; reduces only
         sessions, dt = adjusted["sessions"], adjusted["dt"]
@@ -6077,26 +6369,31 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                       prev_tail=prev_tail)   # §REST
             # assertive still rides the (now pure-easy) ceiling; caution keeps min(intent, ceiling)
             chosen = allowed if (assertive and not is_down) else min(intent_trimp, allowed)
-            if av_frac < 1.0:
-                chosen *= av_frac                  # §AV — the shed prorate holds on the re-govern too
-            # SH-105 — nor on a taper or a forced deload: `chosen` above rides the ceiling there, and the
-            # week's volume is reduced on purpose (a down week re-lays at the shape's own down intent).
-            if eroded or bio_over or forced_deload or is_taper:
-                chosen = min(chosen, pre_total)    # never add volume when suppressing intensity
+            rescue_lay = lambda t, **kw: _distribute_week(wk, _date(wk_start), t, easy_pace_sec, None, **{
+                "long_km_cap": long_km_cap,   # §PRO9 — keep the cap on re-govern
+                "days_override": av_days, "av_blocked": av_off,
+                "ladder": assertive, "prev_tail": prev_tail,   # §PRO24/§REST
+                **kw})
             rescue_judge = dict(ctl=ctl, atl=atl, wk=wk, start=wk_start, cap=eff_cap,
                                 ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
                                 shape_neutral=assertive, session_eq_cap=session_eq_cap,
                                 week_eq_cap=bio_cap, long_km_cap=long_km_cap, actual_floor=act_floor)
+            rescue_breaches = lambda sess, day_trimps, t: _lay_breaches(
+                sess=sess, dt=day_trimps, charge=t, **rescue_judge)
+            if av_frac < 1.0:
+                chosen *= _av_keep(rescue_lay, chosen, av_days, av_frac,   # §AV — the shed prorate holds
+                                   rescue_breaches)                        # on the re-govern too
+            # SH-105 — nor on a taper or a forced deload: `chosen` above rides the ceiling there, and the
+            # week's volume is reduced on purpose (a down week re-lays at the shape's own down intent).
+            if eroded or bio_over or forced_deload or is_taper:
+                chosen = min(chosen, pre_total)    # never add volume when suppressing intensity
             sessions, dt, chosen, rescue_stepped, rescue_moves = _lay_within_ceiling(
-                lambda t: _distribute_week(wk, _date(wk_start), t, easy_pace_sec, None,
-                                           long_km_cap=long_km_cap,   # §PRO9 — keep the cap on re-govern
-                                           days_override=av_days, av_blocked=av_off,
-                                           ladder=assertive, prev_tail=prev_tail),   # §PRO24/§REST
+                rescue_lay,
                 chosen,
-                lambda sess, day_trimps, t: _lay_breaches(
-                    sess=sess, dt=day_trimps, charge=t, **rescue_judge),
+                rescue_breaches,
                 swap=dict(judge=dict(rescue_judge, actual_floor=None), av_blocked=av_off,
-                          prev_tail=prev_tail, race_offsets=_race_offsets(race, wk_start), adjust=adjust))
+                          prev_tail=prev_tail, race_offsets=_race_offsets(race, wk_start), adjust=adjust),
+                jr=True)   # SH-122
             lay_stepped = lay_stepped or rescue_stepped
             lay_moves = rescue_moves
             adjusted = _apply_adjustment(sessions, dt, adjust)

@@ -10,6 +10,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.94.7] - 2026-11-24
+
+### Fixed
+
+- **A thin week no longer lays a short run next to a long run that is still short itself.** On a week whose volume
+  is thin for its run days, the long run can come out under about 3 km even when your +10 % long-run ceiling is
+  higher. The rule that every easy day stays clearly shorter than the long run (at most 0.85 of it) then held
+  the easy days under 2.5 km, so the week laid one or two short runs beside it. The plan now drops those short
+  days one at a time, the day nearest the long run first, and gives each one's volume to the long run, up to the
+  ceiling, until the easy days that are left reach 2.5 km. With no easy day left the week is the long run alone.
+  This is the rule the plan already uses when a week is too thin for its run days (fewer, real runs, never
+  stubs). The week keeps a real long run, at the cost of a run day and sometimes a lighter week. Example: at
+  5:00/km with a recent longest run of 3.0 km, a base week that laid 2.2 + 2.2 + 2.8 km now lays 2.8 + 3.2 km.
+  If the larger runs would push the fatigue peak over its limit, the plan tries the long run alone before it
+  cuts the week.
+- **A week with a day away keeps its whole volume when it lays only the long run.** When your away days remove
+  one of the week's run days, the plan scales the week down by the share of run days left, so the volume is not
+  crammed into the days that remain. A thin week laid as its long run alone was scaled down too, although the
+  away day does not touch that run: the long run came out shorter than in the same week with no day away, and
+  a deep enough cut left the week empty. Such a week now keeps its whole volume, as long as the same week with
+  no day away fits it inside the fatigue limits. Every other away week is scaled as before. (SH-122)
+
+## [0.94.6] - 2026-11-23
+
+### Fixed
+
+- **Weeks with a low long-run ceiling no longer lay easy runs under 2.5 km.** 0.94.5 stopped runs under the
+  minimum in most weeks, but not when your recent longest run is under about 2.7 km (a beginner, or a comeback).
+  The +10 % long-run ceiling is then under about 3 km, and the rule that every easy day stays clearly shorter
+  than the long run (at most 0.85 of it) held every easy day under 2.5 km. In those weeks the easy days are now
+  raised to at least 2.5 km (2.5 or 2.6 km depending on easy pace, because runs are laid in whole minutes),
+  never past the +10 % ceiling. The "easy days shorter than the long run" rule gives way
+  there, so the week has no run that stands out as a long run, and the plan says so on the week ("easy run — no
+  long run this week…"). If a full-length run on the week's first easy day (usually the day after last week's
+  long run) would push the fatigue peak over its limit, the plan rests that day instead of cutting the whole
+  week; with no other easy day it lays the long run alone, still inside the ceiling. Example: at 5:44/km with a
+  recent longest run of 2.4 km, a week that laid three 2.1 km runs and a 2.6 km run now lays four 2.6 km runs
+  with Monday rested. Where the ceiling itself is too short for a 2.5 km run in whole minutes (a recent longest
+  run under about 2.3 km), the short runs stay. Weeks with longer recent long runs are unchanged, including a thin week whose long run
+  came out short: there the long run has room to grow, and raising the easy days instead had dropped volume
+  along with the long run. (SH-122)
+
+## [0.94.5] - 2026-11-23
+
+### Fixed
+
+- **The plan no longer prescribes a run under 2.5 km outside the taper.** When a week's volume is too thin for
+  its run days, the plan drops days rather than prescribe short runs. That check looked at the average easy
+  run. On weeks where the easy runs are not equal (the longest sits furthest from the long runs, the shortest
+  next to them), the shortest could fall under the minimum while the average passed. Separately, the plan
+  rounds a run to whole minutes and then to 0.1 km, so at some easy paces a run sized at exactly 2.5 km was
+  published as 2.4 km. When an easy day would come out under the minimum, the plan now builds the week two
+  ways: with the week's first easy day as a rest day (usually the day after last week's long run, its share
+  going to the other easy days), and with the short days raised to the minimum (the longer easy days give up
+  the difference, so the week's total and the order of the easy days stay the same). It keeps the first one
+  that stays inside the fatigue limits. Resting the first day comes first because it eases the start of the
+  week. Raising the days comes second because it avoids a later-week fatigue peak that would otherwise cut the
+  whole week. The same choice is made in the Monday plan, in a rebuild during the week and in the nightly
+  rebuild, and the minimum now holds on the published distance at every pace. Not covered: when your recent
+  longest run is under about 3 km, the long-run cap keeps every easy day of the week under 2.5 km, and those
+  weeks can still have easy runs under the minimum. (SH-122)
+
 ## [0.94.4] - 2026-11-23
 
 ### Fixed

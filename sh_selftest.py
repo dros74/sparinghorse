@@ -6676,7 +6676,7 @@ def _stc_lay_within_ceiling():
             calls.clear()
         real = E._lay_within_ceiling
 
-        def wrapped(lay, total, breaches, swap=None):
+        def wrapped(lay, total, breaches, swap=None, **jr):   # SH-122 — `jr` passes through
             checks = []
 
             def judged(sess, day_trimps, t):
@@ -6689,7 +6689,7 @@ def _stc_lay_within_ceiling():
             if supports_swap:
                 if swap is None:
                     fails.append("(swap_sites) a ceiling call site omitted its swap configuration")
-                answer = real(lay, total, judged, swap=swap)
+                answer = real(lay, total, judged, swap=swap, **jr)
             else:
                 answer = (*real(lay, total, judged), [])
             if calls is not None:
@@ -6869,9 +6869,11 @@ def _stc_lay_within_ceiling():
         calls = []
         week = _generate(shape, (70.0, 109.3), "assertive", away, calls=calls)
         runs = [s for s in week["sessions"] if s.get("kind") != "rest"]
-        if (week["km"], len(runs), round(week["trimp_total"], 1)) != (10.1, 3, 109.8):
+        # SH-122 — was 109.8: the governor's search now crosses totals where a short Monday rests and
+        # lands 0.5 TRIMP higher. Same days, same km, same move.
+        if (week["km"], len(runs), round(week["trimp_total"], 1)) != (10.1, 3, 110.3):
             fails.append(f"(swap_c01) km/runs/TRIMP {week['km']}/{len(runs)}/{week['trimp_total']:.1f}, "
-                         "expected 10.1/3/109.8")
+                         "expected 10.1/3/110.3")
         if week["peak_acwr"] > E.ACWR_HARD or not week["limits"]["acwr"]["binds"]:
             fails.append(f"(swap_c01) peak {week['peak_acwr']}, binds {week['limits']['acwr']['binds']}")
         moved = [s for s in runs if s.get("moved_from")]
@@ -6927,13 +6929,13 @@ def _stc_lay_within_ceiling():
         got["swap_golden"] = {"km": week["km"], "runs": week["runs"], "total": week["trimp_total"],
                               "moves": week.get("run_moved")}
 
-    def _step_case(tag, shape, seed, regime, away, expected, history=None):
+    def _step_case(tag, shape, seed, regime, away, expected, history=None, require_step=True):
         calls = []
         week = _generate(shape, seed, regime, away, calls=calls, history=history)
-        _assert_total(tag, week["trimp_total"], expected, calls, True)
+        _assert_total(tag, week["trimp_total"], expected, calls, require_step)
         if week.get("run_moved") or any(s.get("moved_from") for s in week["sessions"]):
             fails.append(f"({tag}) immovable/no-fit peak moved instead of stepping")
-        got[tag] = {"expected": expected, "total": week["trimp_total"], "stepped": True}
+        got[tag] = {"expected": expected, "total": week["trimp_total"], "stepped": require_step}
 
     def _remainder_swap():
         import copy
@@ -7247,12 +7249,20 @@ def _stc_lay_within_ceiling():
         E.set_day_preferences("sat", "wed,thu,mon")
         _as_laid_keeps_final_run()
         E.set_day_preferences("sun", "mon")
+        # SH-122 (0.94.7) — this crushed week lays its long run alone, which cannot move. Before 0.94.7 the
+        # search's bound came from lays with short runs under 2.5 km (82.5 TRIMP); §AV's share of the days
+        # left (6/7) then put the final lay over what one run fits, and it stepped down to a 5.8 km run.
+        # With those short days shed into the long run the bound is what the long run alone fits (63.5).
+        # The away day does not touch that run, so §AV keeps the whole charge (_av_keep): 63.5 TRIMP, a
+        # 5.8 km run, the week it lays with no day away; §AV's share would lay 54.5 (5.1 km). It still
+        # may not move.
         _step_case("swap_long_peak",
                    [{"wk": 1, "km": 20, "runs": 7, "long": 6.4, "strides": 0,
                      "quality": [dict(vo2)], "intent": "Build — general", "phase": "build"}],
-                   (8.0, 11.4), "assertive", {(mon + timedelta(days=2)).isoformat()}, 62.9,
+                   (8.0, 11.4), "assertive", {(mon + timedelta(days=2)).isoformat()}, 63.5,
                    dict(recent_longs=[5.0, 5.3, 5.6, 5.6], recent_eq=[17.7, 18.6, 23.4, 24.7],
-                        recent_session_eq=[4.5] * 4, last_nondown=192.50620701774244, ride_cap=1.25))
+                        recent_session_eq=[4.5] * 4, last_nondown=192.50620701774244, ride_cap=1.25),
+                   require_step=False)
         _step_case("swap_no_later_day",
                    [{"wk": 1, "km": 60, "runs": 7, "long": 19.2, "strides": 0,
                      "quality": [dict(vo2)], "intent": "Build — general", "phase": "build"}],
@@ -7269,10 +7279,13 @@ def _stc_lay_within_ceiling():
         build = [{"wk": 1, "km": 50, "runs": 6, "long": 16.0, "strides": 0,
                   "quality": quality, "intent": "Build — general", "phase": "build"}]
         away = {(mon + timedelta(days=o)).isoformat() for o in (1, 6)}
+        # SH-122 (0.94.7) — the same as swap_long_peak: the long run alone at what it fits, the whole
+        # charge kept (0.94.6 stepped down from a bound its short runs had set, to 64.1; §AV's share of
+        # the days left would lay 53.9).
         _regen_case("rescue_tuesday", build, (8, 12.3), away,
                     dict(recent_longs=[9.1, 9.6, 10.1, 10.1], recent_eq=[32.6, 55.8, 59.1, 57.2],
                          recent_session_eq=[9.8] * 4, last_nondown=597.8, ride_cap=1.15),
-                    1, 64.1, True)
+                    1, 64.6, False)
     finally:
         E.set_day_preferences(*saved)
     return _st("det", "lay-within-ceiling",
@@ -7640,9 +7653,9 @@ def _stc_straddle_monday_lay():
         forced_s = False
         day_s = 0
 
-        def _frequency_move(lay, total, breaches, swap=None):
+        def _frequency_move(lay, total, breaches, swap=None, **jr):
             nonlocal forced_s
-            answer = real_lay(lay, total, breaches, swap=swap)
+            answer = real_lay(lay, total, breaches, swap=swap, **jr)
             forced_s = True
             move = {"from": guard_source, "to": guard_target}
             if day_s == 0:
@@ -23706,11 +23719,345 @@ def _stc_junk_floor():
     tapz, _ = S._distribute_week(twk, date(2026, 7, 6), 0.0, 430)
     if tapz:
         fails.append(f"taper zero budget laid stubs: {[(s['kind'], s['km']) for s in tapz]}")
+    # SH-122 — the floor holds on the PUBLISHED km of every run, ladder or not. The limbs above allow
+    # RUN_MIN_KM − 0.1, which is how a 2.4 km run passed; these are strict. Each fixture laid a run
+    # under RUN_MIN_KM before the fix.
+    def _under(lay):
+        return [(s["date"][5:], s["kind"], s["km"]) for s in lay if (s.get("km") or 0) < S.RUN_MIN_KM - 1e-9]
+
+    def _tr_ok(lay, budget):          # per-run whole-minute rounding, never volume in or out of the week
+        return abs(sum(s["trimp"] for s in lay) - budget) <= len(lay) * 0.5 * E.EASY_TRIMP_PER_MIN + 1e-6
+    # (h) lift — a §PRO24 ladder week whose mean share clears the floor but whose bottom rung did not
+    # (Sat 2.2 km). The rung is lifted to the floor from the higher rungs: same days, same TRIMP, and
+    # the head rung stays the largest easy run.
+    lwk = {"wk": 4, "km": 16, "runs": 4, "long": 4.8, "strides": 0, "intent": "Build — general"}
+    lift, _ = S._distribute_week(lwk, date(2026, 7, 6), 130.0, 430, ladder=True)
+    _le = [s for s in lift if s["kind"] == "easy"]
+    if _under(lift) or len(lift) != 4 or not _tr_ok(lift, 130.0) \
+            or not _le or max(_le, key=lambda s: s["km"])["date"] != "2026-07-09":
+        fails.append(f"(h) ladder lift: {[(s['date'][5:], s['kind'], s['km']) for s in lift]}")
+    # (i) rest — the week's FIRST short day is the rung under the floor (Mon 2.2 km, the day after last
+    # week's long run). It rests rather than lifts: Monday is not laid, the rest hold the floor and
+    # the TRIMP.
+    rwk = {**lwk, "runs": 5}
+    rest, _ = S._distribute_week(rwk, date(2026, 7, 6), 130.0, 430, ladder=True)
+    if _under(rest) or any(s["date"] == "2026-07-06" for s in rest) or not _tr_ok(rest, 130.0):
+        fails.append(f"(i) ladder first-day rest: {[(s['date'][5:], s['kind'], s['km']) for s in rest]}")
+    # (j) rounding — no ladder. At 6:10/km 2.5 km is 15.4 min, which laid 15 min and published 2.4 km
+    # on three easy days. The floor is now the TRIMP that publishes RUN_MIN_KM after the roundings.
+    gwk = {"wk": 4, "km": 20, "runs": 4, "long": 8, "strides": 0, "intent": "Down week"}
+    rnd, _ = S._distribute_week(gwk, date(2026, 7, 6), 117.5, 370)
+    if _under(rnd) or not rnd:
+        fails.append(f"(j) rounding at 6:10/km: {[(s['date'][5:], s['kind'], s['km'], s['minutes']) for s in rnd]}")
+    # (k) the floor helper over every whole-second pace 4:00–12:00/km: a run sized at the floor publishes
+    # at least RUN_MIN_KM through the lay's three roundings, and the floor never sits under RUN_MIN_KM's
+    # own TRIMP (it only rises, and stays put at 6:30/km, where 2.5 km already publishes).
+    _rmt = getattr(E, "_run_min_trimp", None)
+    if _rmt is None:
+        fails.append("(k) _run_min_trimp missing")
+    else:
+        _bad = []
+        for _p in range(240, 721):
+            _x = _rmt(_p)
+            _km = round(round(round(_x, 1) / E.EASY_TRIMP_PER_MIN) * 60 / _p, 1)
+            if _km < S.RUN_MIN_KM - 1e-9 or _x < S.RUN_MIN_KM * _p / 60.0 * E.EASY_TRIMP_PER_MIN - 1e-9:
+                _bad.append((_p, round(_x, 2), _km))
+        if _bad or abs(_rmt(390) - S.RUN_MIN_KM * 390 / 60.0 * E.EASY_TRIMP_PER_MIN) > 1e-9:
+            fails.append(f"(k) floor helper: {_bad[:5]}")
+    # (l) rest or lift, whichever passes. Resting the first short day moves its share onto the days
+    # after it. On this cold-start week that lifted §H1's in-week peak over the hard cap at a total the
+    # governor's search visits, and a rest-only rule cut the week to the long run alone (6.9 km). The
+    # governor and the guard now lay the lift shape too and keep the one that passes: four runs, none
+    # under the floor, at least the 12.9 km the week laid before SH-122, peak under the hard cap.
+    from datetime import timedelta
+    _m = date(2026, 11, 2)
+    _dp = E._DAY_PREF
+    E.set_day_preferences(None, None)
+    try:
+        _w = E.generate_block(
+            [{"wk": 1, "km": 30.0, "runs": 6, "long": 9.3, "strides": 0, "quality": [],
+              "intent": "Build — general", "phase": "build"}],
+            _m, 21.9, 28.3, 390,
+            zones={"easy_top": 390, "easy": 420, "marathon": 350, "threshold": 330, "interval": 310},
+            today=_m, day_series={_m.isoformat(): 0.0}, regime="assertive",
+            blocked={(_m + timedelta(days=4)).isoformat()}, prev_tail=1)[0][0]
+    finally:
+        E._DAY_PREF = _dp
+    _wr = [s for s in _w["sessions"] if s.get("kind") != "rest" and (s.get("km") or 0) > 0]
+    if len(_wr) != 4 or _under(_wr) or _w["km"] < 12.9 or (_w.get("peak_acwr") or 0) > E.ACWR_HARD:
+        fails.append(f"(l) peak-aware week: {_w['km']} km, peak {_w.get('peak_acwr')}, "
+                     f"{[(s['date'][5:], s['kind'], s['km']) for s in _wr]}")
+    # (m) both shapes, one judge. Fixture (i)'s week rests Monday and the lay says so in `jr_note`;
+    # `jr_lift` lays Monday lifted to the floor instead, same TRIMP. A judge that refuses the rest shape
+    # gets the lift shape at the same total, unstepped and unmoved; a judge that passes the rest shape
+    # keeps it; fixture (h)'s week rests nothing, so it is laid once.
+    def _rl(t, **jr):
+        return S._distribute_week(rwk, date(2026, 7, 6), t, 430, ladder=True, **jr)
+
+    def _hl(t, **jr):
+        return S._distribute_week(lwk, date(2026, 7, 6), t, 430, ladder=True, **jr)
+    _jt = getattr(E, "_jr_try", None)
+    if _jt is None:
+        fails.append("(m) _jr_try missing")
+    else:
+        _note = {}
+        _r0 = _rl(130.0, jr_note=_note)[0]
+        _l0 = _rl(130.0, jr_lift=True)[0]
+        if not _note.get("rest") or _under(_l0) or not _tr_ok(_l0, 130.0) \
+                or not any(s["date"] == "2026-07-06" for s in _l0):
+            fails.append(f"(m) lift shape: note {_note}, {[(s['date'][5:], s['km']) for s in _l0]}")
+        _no_mon = lambda ss, dd, t: not any(s["date"] == "2026-07-06" for s in ss)
+        _p, _tried = _jt(_rl, 130.0, _no_mon, jr=True)
+        if _p is None or _p[0] != _l0 or len(_tried) != 2:
+            fails.append(f"(m) _jr_try kept {_p and [(s['date'][5:], s['km']) for s in _p[0]]} of {len(_tried)}")
+        _p, _tried = _jt(_rl, 130.0, lambda ss, dd, t: False, jr=True)
+        if _p is None or _p[0] != _r0 or len(_tried) != 1:
+            fails.append("(m) _jr_try did not keep a passing rest shape")
+        _p, _tried = _jt(_hl, 130.0, lambda ss, dd, t: True, jr=True)
+        if _p is not None or len(_tried) != 1:
+            fails.append(f"(m) a week that rests nothing was laid {len(_tried)} times")
+        _g = E._lay_within_ceiling(_rl, 130.0, _no_mon, jr=True)
+        if _g[0] != _l0 or tuple(_g[2:]) != (130.0, False, []):
+            fails.append(f"(m) guard: {[(s['date'][5:], s['km']) for s in _g[0]]}, {_g[2:]}")
+    # (n) the final lay makes the governor's choice. An 8 km / 6-run week from a cold start, long run on
+    # Sunday, Monday last in the rest ranking, Wednesday away: the governor's total passes only in the
+    # lift shape (Monday 2.5 km). A guard that tried the rest shape alone stepped the week down to four
+    # runs, 15.7 km; before SH-122 the week laid Monday at 2.3 km.
+    _dp = E._DAY_PREF
+    E.set_day_preferences("sun", "mon")
+    try:
+        _w = E.generate_block(
+            [{"wk": 1, "km": 8, "runs": 6, "long": 2.6, "strides": 0, "quality": [],
+              "intent": "Build — general", "phase": "build"}],
+            _m, 20.0, 20.0, 390,
+            zones={"easy_top": 390, "easy": 420, "marathon": 350, "threshold": 330, "interval": 310},
+            today=_m, day_series={_m.isoformat(): 0.0}, regime="assertive",
+            blocked={(_m + timedelta(days=2)).isoformat()})[0][0]
+    finally:
+        E._DAY_PREF = _dp
+    _wr = [s for s in _w["sessions"] if s.get("kind") != "rest" and (s.get("km") or 0) > 0]
+    if len(_wr) != 5 or _under(_wr) or _w["km"] < 16.9 or (_w.get("peak_acwr") or 0) > E.ACWR_HARD \
+            or not any(s["date"] == _m.isoformat() for s in _wr):
+        fails.append(f"(n) guard keeps the lift shape: {_w['km']} km, peak {_w.get('peak_acwr')}, "
+                     f"{[(s['date'][5:], s['kind'], s['km']) for s in _wr]}")
+    # (o) a short day held at the cap. The lay clamps it to the cap, then takes whole minutes off while
+    # its km is over the cap's own km. At 6:08/km a cap of 26.31 TRIMP (2.5998 km) publishes 2.4 km
+    # (16 min would publish 2.6, over the cap), so no short day under that cap can meet the floor and the
+    # rung step leaves the week alone. Under a cap that does not bind, and with no cap, the published
+    # km is the plain rounding.
+    _spk = getattr(E, "_short_pub_km", None)
+    if _spk is None:
+        fails.append("(o) _short_pub_km missing")
+    elif (_spk(26.31, 368, 26.31), _spk(30.0, 368, 26.31), _spk(27.0, 368, 30.0), _spk(25.6, 370)) \
+            != (2.4, 2.4, E._easy_km(27.0, 368), E._easy_km(25.6, 370)):
+        fails.append(f"(o) cap step: {_spk(26.31, 368, 26.31)}, {_spk(30.0, 368, 26.31)}, "
+                     f"{_spk(27.0, 368, 30.0)}, {_spk(25.6, 370)}")
+    # (p) a +10 % ceiling under about 3 km. The recent longest run is 2.4 km, so the ceiling is 2.6 km,
+    # and the shape cap (LONG_RUN_EASY_FRAC of the long run laid) held every easy day under the floor:
+    # at 5:44/km the week laid three 2.1 km runs and a 2.6 km run. The shape cap gives way to the floor:
+    # four runs, none under RUN_MIN_KM, none over the ceiling, Monday rested (a 2.6 km Monday puts
+    # §H1's in-week peak over the hard cap), at least the 8.9 km the stub week laid, and the week says
+    # it has no long run. At 5:00/km the governor's search used to settle on one 2.6 km run: a probe
+    # with one short day breached and the rest shape did not cover it. At a 2.9 km ceiling (recent longest
+    # 2.6 km) a long run at the ceiling still holds the easy days under the floor, so the cap is raised
+    # there too (the stub week laid 4.9 km). Same checks.
+    _dp = E._DAY_PREF
+    E.set_day_preferences(None, None)
+    try:
+        _u3 = {(_p3, _l3): E.generate_block(
+            [{"wk": 1, "km": _k3, "runs": 5, "long": round(_k3 * 0.32, 1), "strides": 0, "quality": [],
+              "intent": "Build — general", "phase": "build"}],
+            _m, 20.0, 28.0, _p3,
+            zones={"easy_top": _p3, "easy": _p3 + 30, "marathon": _p3 - 40, "threshold": _p3 - 60,
+                   "interval": _p3 - 80},
+            today=_m, day_series={_m.isoformat(): 0.0}, regime="assertive", recent_longs=[_l3])[0][0]
+            for _p3, _k3, _l3 in ((344, 6.0, 2.4), (300, 12.0, 2.4), (344, 6.0, 2.6))}
+    finally:
+        E._DAY_PREF = _dp
+    for (_p3, _l3), _w in _u3.items():
+        _wr = [s for s in _w["sessions"] if s.get("kind") != "rest" and (s.get("km") or 0) > 0]
+        _ceil = ((_w.get("limits") or {}).get("long_step") or {}).get("ceiling") or 0.0
+        if (_under(_wr) or len(_wr) != 4 or _w["km"] < 8.9 or not _ceil
+                or max(s["km"] for s in _wr) > _ceil + 1e-9 or (_w.get("peak_acwr") or 0) > E.ACWR_HARD
+                or any(s["date"] == _m.isoformat() for s in _wr) or not _w.get("long_flat")):
+            fails.append(f"(p) low-ceiling week at {_p3} s/km, recent longest {_l3} km: {_w['km']} km, "
+                         f"ceiling {_ceil}, peak {_w.get('peak_acwr')}, flat {_w.get('long_flat')}, "
+                         f"{[(s['date'][5:], s['kind'], s['km']) for s in _wr]}")
+    # (q) the same week's lay at a 2.64 km ceiling. The short days sit at the least cap that publishes
+    # RUN_MIN_KM (2.6 km: 2.5 km lays 14 min, 2.4 km), none over the ceiling, and the lay offers the rest
+    # shape (`rest_alt`). `jr_rest` rests the first short day and leaves the others as laid; with one
+    # short day it lays the long run alone, held to the ceiling. A ceiling whose whole minutes cannot
+    # publish RUN_MIN_KM (2.55 km: 14 min is 2.4 km, 15 min is 2.6 km) is not raised: the short days stay
+    # as laid, under the floor and under the ceiling, and no rest shape is offered. A taper week keeps
+    # the shape cap.
+    _uw = {"wk": 1, "km": 6, "runs": 5, "long": 1.9, "strides": 0, "quality": [],
+           "intent": "Build — general", "phase": "build"}
+
+    def _ul(t, cap=2.64, w=_uw, **jr):
+        return S._distribute_week(w, _m, t, 344, long_km_cap=cap, ladder=True, **jr)
+
+    _n = {}
+    _b = _ul(96.0, jr_note=_n)[0]
+    _r = _ul(96.0, jr_lift=True, jr_rest=True)[0]
+    if (_under(_b) or len([x for x in _b if x["kind"] == "easy"]) != 2 or any(x["km"] > 2.64 for x in _b)
+            or not _n.get("rest_alt") or _r != [x for x in _b if x["date"] != _m.isoformat()]):
+        fails.append(f"(q) raised cap: note {_n}, {[(x['date'][5:], x['kind'], x['km']) for x in _b]}, "
+                     f"rest {[(x['date'][5:], x['kind'], x['km']) for x in _r]}")
+    _r1 = _ul(70.0, jr_lift=True, jr_rest=True)[0]
+    if len(_r1) != 1 or _r1[0]["kind"] != "long" or _r1[0]["km"] > 2.64 or not _r1[0].get("long_step_capped"):
+        fails.append(f"(q) one short day rested: {[(x['date'][5:], x['kind'], x['km']) for x in _r1]}")
+    _n = {}
+    _lo = _ul(96.0, cap=2.55, jr_note=_n)[0]
+    if _n or any(x["km"] > 2.55 for x in _lo) or len(_lo) != 3 or not _under(_lo):
+        fails.append(f"(q) ceiling under the floor: note {_n}, {[(x['kind'], x['km']) for x in _lo]}")
+    _n = {}
+    _tp = _ul(96.0, w={**_uw, "intent": "Taper — drop volume, keep sharpness", "phase": "taper"},
+              jr_note=_n)[0]
+    if _n or not _under(_tp):
+        fails.append(f"(q) taper raised: note {_n}, {[(x['kind'], x['km']) for x in _tp]}")
+    # (r) `_jr_try` lays the rest shape after the base lay breaches, and reports the shapes it laid: a
+    # judge refusing Monday keeps the rest shape (two lays); a judge passing everything keeps the base.
+    if _jt is not None:
+        _sh = []
+        _p, _tried = _jt(_ul, 96.0, lambda ss, dd, t: any(s["date"] == _m.isoformat() for s in ss),
+                         jr=True, shapes=_sh)
+        if _p is None or _p[0] != _r or len(_tried) != 2 or _sh != [{}, {"jr_lift": True, "jr_rest": True}]:
+            fails.append(f"(r) _jr_try rest shape: {_p and [(s['date'][5:], s['km']) for s in _p[0]]}, {_sh}")
+        _p, _tried = _jt(_ul, 96.0, lambda ss, dd, t: False, jr=True)
+        if _p is None or _p[0] != _b or len(_tried) != 1:
+            fails.append("(r) _jr_try did not keep a passing base lay")
+    # (s) the cap helper over every whole-second pace 4:00–12:00/km: a short day capped at it publishes
+    # RUN_MIN_KM or more, 0.01 TRIMP less does not, and no cap above it (to +5 TRIMP) falls back under.
+    _scp = getattr(E, "_short_cap_pub_trimp", None)
+    if _scp is None:
+        fails.append("(s) _short_cap_pub_trimp missing")
+    else:
+        _bad = []
+        for _p in range(240, 721):
+            _c = _scp(_p)
+            _c0 = round(_c - 0.01, 2)
+            if E._short_pub_km(_c0, _p, _c0) >= S.RUN_MIN_KM - 1e-9 or any(
+                    E._short_pub_km(_c + _k * 0.1, _p, _c + _k * 0.1) < S.RUN_MIN_KM - 1e-9 for _k in range(51)):
+                _bad.append((_p, _c))
+        if _bad:
+            fails.append(f"(s) cap helper: {_bad[:5]}")
+    # (t) the raise is for a low ceiling, not for a thin week. With a 6.2 km or a 3.5 km ceiling, at
+    # 6:30/km, an 80 TRIMP three-run week laid its long run at 2.6 km, so the shape cap held the easy day
+    # at 2.2 km. A long run at the ceiling would not hold it there, so the cap is not raised and no rest
+    # shape is offered (raising it pinned such weeks' easy days at the floor and dropped the rest of
+    # their volume along with the long run: det/lay-within-ceiling's swap_long_peak laid two 2.5 km runs
+    # instead of one 5.8 km run). §JR sheds the easy day into the long run instead: one run, held at the
+    # ceiling, and no other shape to offer.
+    for _cap in (6.2, 3.5):
+        _n = {}
+        _tw = [x for x in E._distribute_week({"wk": 1, "km": 20, "runs": 3, "long": 6.4, "strides": 0,
+                                              "quality": [], "intent": "Build — general", "phase": "build"},
+                                             _m, 80.0, 390, long_km_cap=_cap, ladder=True, jr_note=_n)[0]
+               if (x.get("km") or 0) > 0]
+        if (_n or len(_tw) != 1 or _tw[0]["kind"] != "long" or not _tw[0].get("long_step_capped")
+                or not _cap - 0.15 <= _tw[0]["km"] <= _cap + 1e-9):
+            fails.append(f"(t) thin week at a {_cap} km ceiling: note {_n}, "
+                         f"{[(x['kind'], x['km']) for x in _tw]}")
+    # (u) one short day at a time. A five-run base week at 6:30/km, 84 TRIMP, 4.0 km ceiling: the long run
+    # was sized for four short days and laid 2.8 km, so the shape cap held the two short days §JR kept at
+    # 2.3 km. Shedding the later one gives its share to the long run, which reaches the ceiling; the
+    # shape cap read from it lets Monday publish 3.4 km. Same TRIMP as the stub week, no run under the
+    # floor, the long run the week's longest and held at the ceiling, and the lay offers the long run
+    # alone as its other shape. The day kept is Monday: the shed drops the day nearest the long run, as
+    # the loop before it does. `_jr_try` lays the long run alone when the first shape breaches.
+    _bwk = {"wk": 1, "km": 20, "runs": 5, "long": 6.4, "strides": 0, "quality": [],
+            "intent": "Base — aerobic", "phase": "base"}
+
+    def _bl(t, **jr):
+        return E._distribute_week(_bwk, _m, t, 390, long_km_cap=4.0, ladder=True, **jr)
+    _n = {}
+    _bs, _bd = _bl(84.0, jr_note=_n)
+    _br = [x for x in _bs if (x.get("km") or 0) > 0]
+    _blong = [x for x in _br if x["kind"] == "long"]
+    if (_n != {"shed_alt": True} or len(_br) != 2 or _under(_br) or len(_blong) != 1
+            or [x["date"] for x in _br if x["kind"] != "long"] != [_m.isoformat()]
+            or not _blong[0].get("long_step_capped") or _blong[0]["km"] > 4.0 + 1e-9
+            or any(x["km"] * E.LONG_RUN_MIN_RATIO > _blong[0]["km"] + 1e-9 for x in _br if x is not _blong[0])
+            or sum(_bd.values()) < 79.0):
+        fails.append(f"(u) one at a time: note {_n}, {[(x['date'][5:], x['kind'], x['km']) for x in _br]}, "
+                     f"{round(sum(_bd.values()), 1)} TRIMP")
+    _ss = [x for x in _bl(84.0, jr_shed=True)[0] if (x.get("km") or 0) > 0]
+    if len(_ss) != 1 or _ss[0]["kind"] != "long" or not 3.85 <= _ss[0]["km"] <= 4.0 + 1e-9:
+        fails.append(f"(u) jr_shed lay: {[(x['kind'], x['km']) for x in _ss]}")
+    if _jt is not None:
+        _sh = []
+        _p, _tried = _jt(_bl, 84.0, lambda ss, dd, t: any(x["kind"] == "easy" and (x.get("km") or 0) > 0
+                                                          for x in ss), jr=True, shapes=_sh)
+        if (_p is None or [(x["kind"], x["km"]) for x in _p[0] if (x.get("km") or 0) > 0]
+                != [(x["kind"], x["km"]) for x in _ss] or _sh != [{}, {"jr_shed": True}]):
+            fails.append(f"(u) _jr_try shed shape: {_p and [(x['kind'], x['km']) for x in _p[0]]}, {_sh}")
+    # A taper week keeps its short days (the floor does not apply there).
+    _n = {}
+    _tp = [x for x in E._distribute_week({**_bwk, "intent": "Taper — drop volume, keep sharpness", "phase": "taper"},
+                                         _m, 84.0, 390, long_km_cap=4.0, ladder=True, jr_note=_n)[0]
+           if (x.get("km") or 0) > 0]
+    if _n or len(_tp) < 3:
+        fails.append(f"(u) taper shed: note {_n}, {[(x['kind'], x['km']) for x in _tp]}")
+    # (v) the governed week. Build at 5:22/km, 8 km asked of five runs, recent longest 3.4 km, seed CTL 20
+    # / ATL 28: §H1's peak cut the week to a 2.2 km Monday and a 2.6 km long run; the long run alone at
+    # its 3.7 km ceiling is what fits. Base at 5:00/km, 6 km asked, recent longest 3.0 km, seed 10 / 10:
+    # 2.2 + 2.2 + 2.8 km became 2.8 + 3.2 km (the long run alone would have been 3.2 km). No run under the
+    # floor or over the ceiling, peak inside the hard cap, and the run count and the least km each lays.
+    _dp = E._DAY_PREF
+    E.set_day_preferences(None, None)
+    try:
+        _v3 = {_ph: E.generate_block(
+            [{"wk": 1, "km": _k3, "runs": 5, "long": round(_k3 * 0.32, 1), "strides": 0, "quality": [],
+              "intent": _it, "phase": _ph}],
+            _m, _c3, _a3, _p3,
+            zones={"easy_top": _p3, "easy": _p3 + 30, "marathon": _p3 - 40, "threshold": _p3 - 60,
+                   "interval": _p3 - 80},
+            today=_m, day_series={_m.isoformat(): 0.0}, regime="assertive", recent_longs=[_l3])[0][0]
+            for _ph, _it, _p3, _k3, _l3, _c3, _a3 in (("build", "Build — general", 322, 8.0, 3.4, 20.0, 28.0),
+                                                     ("base", "Base — aerobic", 300, 6.0, 3.0, 10.0, 10.0))}
+    finally:
+        E._DAY_PREF = _dp
+    for _ph, _nr, _km in (("build", 1, 3.6), ("base", 2, 5.9)):
+        _w = _v3[_ph]
+        _wr = [x for x in _w["sessions"] if x.get("kind") != "rest" and (x.get("km") or 0) > 0]
+        _ceil = ((_w.get("limits") or {}).get("long_step") or {}).get("ceiling") or 0.0
+        if (_under(_wr) or len(_wr) != _nr or _w["km"] < _km or not _ceil
+                or max(x["km"] for x in _wr) > _ceil + 1e-9 or (_w.get("peak_acwr") or 0) > E.ACWR_HARD):
+            fails.append(f"(v) governed {_ph} week: {_w['km']} km, ceiling {_ceil}, peak {_w.get('peak_acwr')}, "
+                         f"{[(x['date'][5:], x['kind'], x['km']) for x in _wr]}")
+    # (w) §AV's shed prorate on a week laid as one easy or long run: the away day does not touch that run,
+    # so the week keeps the whole charge, when the same week with no day away fits it too (its lay at the
+    # charge passes the judge); any other lay, or a no-away lay that breaches, keeps the prorate, and no shed
+    # run keeps 1.0. det/lay-within-ceiling's swap_long_peak and rescue_tuesday hold it through generate_block.
+    def _lay_w(kinds, seen):
+        def lay(t, **kw):
+            seen.append(kw)
+            return [{"kind": k, "km": 3.0} for k in kinds] + [{"kind": "rest"}], {"home" if kw else "away": t}
+        return lay
+    _pass, _fail_home = (lambda s_, d_, t: False), (lambda s_, d_, t: "home" in d_)
+    for _kinds, _frac, _judge, _want, _home in (
+            (["long"], 5 / 6, _pass, 1.0, True), (["easy"], 5 / 6, _pass, 1.0, True),
+            (["long_mp"], 6 / 7, _pass, 1.0, True), (["long"], 5 / 6, _fail_home, 5 / 6, True),
+            (["easy", "long"], 5 / 6, _pass, 5 / 6, False), (["interval"], 5 / 6, _pass, 5 / 6, False),
+            (["easy", "interval", "long"], 4 / 6, _pass, 4 / 6, False), (["easy", "long"], 1.0, _pass, 1.0, False)):
+        _seen = []
+        _got = E._av_keep(_lay_w(_kinds, _seen), 60.0, list(range(5)), _frac, _judge)
+        if abs(_got - _want) > 1e-12:
+            fails.append(f"(w) _av_keep on {_kinds} at prorate {_frac:.3f}: {_got}, expected {_want}")
+        _homes = [k for k in _seen if k]
+        if (_homes != [{"days_override": None, "av_blocked": None}]) if _home else _homes:
+            fails.append(f"(w) _av_keep on {_kinds}: no-away lays {_homes}")
     return _st("det", "junk-floor",
                "no prescribed run under RUN_MIN_KM: a crushed budget sheds days (real runs only), "
                "collapses to one run at the extreme, lays NOTHING when even one honest run can't "
-               "be made (0.26.1 zero-stub), leaves normal weeks byte-identical, and keeps "
-               "the structured session on a crushed building week",
+               "be made (0.26.1 zero-stub), leaves normal weeks byte-identical, keeps "
+               "the structured session on a crushed building week, and holds on the published km "
+               "of every run, ladder weeks and the minute rounding included; a short first day rests "
+               "or the short days are lifted, whichever passes the ceiling; under a +10 % ceiling of "
+               "about 3 km the shape cap gives way to the floor, up to that ceiling; a thin week under a "
+               "higher ceiling sheds its short days one at a time into the long run, and an away week "
+               "laid as that run alone keeps its whole charge when the week with no day away fits it "
+               "(SH-122)",
                passed=not fails, expect=f"stubs shed days · ≥{S.RUN_MIN_KM}km/run · zero budget lays "
                                         f"nothing · normal untouched",
                got={"violations": fails or "none"},
