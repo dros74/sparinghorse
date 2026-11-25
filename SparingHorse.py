@@ -92,7 +92,7 @@ from sh_engine import (
     _distribute_week, _eow_soft, _eq_factor, _ewma_step, _fmt_hms, _ft_band, _ft_base_time,
     _ft_cold_start, _ft_correction, _ft_daniels_time, _ft_dispersion, _ft_endurance,
     _ft_plan_race_long, _ft_plan_weekly_trimps, _ft_prediction_score, _ft_project_evo2,
-    _ft_race_corpus, _ft_reading_noise, _ft_scale_tilt, _ft_shrunk_correction, _ft_shrunk_slope,
+    _ft_race_corpus, _tagged_race, _ft_race_to_standard, _official_time, _gun_seconds, _ft_reading_noise, _ft_scale_tilt, _ft_shrunk_correction, _ft_shrunk_slope,
     _ft_speed_state, _ft_state_at, _ft_transfer_correction, _ft_vo2_from_race, _ft_vo2_series,
     _ft_weekly_response_pairs, _ft_weekly_series, _full_peak, _hard_share, _is_down, _is_taper, _week_role, _week_phase,
     _laid_sessions, _mark_load_integrity, _max_streak, _max_week_trimp, _monday, _mp_prog,
@@ -6507,7 +6507,7 @@ def _race_day_activity(db, race_date_iso, race_type):
         return None, None
     rd = _date(race_date_iso)
     rows = db.execute(
-        "SELECT id, date, date_time, distance, duration, elapsed_time FROM activities "
+        "SELECT id, date, date_time, distance, duration, elapsed_time, raw FROM activities "
         "WHERE date BETWEEN ? AND ? AND " + RUN_FAMILY_SQL + " AND distance > 0 AND duration > 0",
         ((rd - timedelta(days=2)).isoformat(), (rd + timedelta(days=2)).isoformat())).fetchall()
     full = [r for r in rows if abs(r["distance"] - target_km) / target_km <= 0.15]
@@ -6528,8 +6528,12 @@ def _race_day_activity(db, race_date_iso, race_type):
                 "distance": round(sum(p["distance"] for p in g), 2),
                 "duration": round(sum(p["duration"] for p in g)),
                 # §33f-4 — carry a summed gun clock too, so a chunk-recorded race scores on the
-                # same axis as a single-row one (parts without an elapsed contribute their moving time)
-                "elapsed_time": round(sum(_race_seconds(p) for p in g))}, "finished"
+                # same axis as a single-row one (parts without an elapsed contribute their moving time).
+                # A race result on one part whose official distance is the whole race's is the race:
+                # its time stands alone, never summed with the other parts' clocks.
+                "elapsed_time": round(next((t for t in (_official_time(p, sum(q["distance"] for q in g))
+                                                        for p in g) if t), None)
+                                      or sum(_gun_seconds(p) for p in g))}, "finished"
     same_day_short = [r for r in rows if _date(r["date"]) == rd and r["distance"] <= target_km * 0.75]
     if same_day_short:
         return max(same_day_short, key=lambda r: r["distance"]), "dnf"   # how far they got

@@ -16192,6 +16192,83 @@ def _stc_durability_api():
                got={"failures": fails or "none"})
 
 
+def _stc_race_tags():
+    """Runs tagged as a race in Runalyze (`race_result`) feed the §FT1 calibration corpus at every
+    standard distance, and the race result is the truth. Hand-built fixture, `official_distance` in
+    kilometres as Runalyze stores it: (a) a tagged half (21.11) joins as 'half' at its race result's
+    `official_time`, even when that equals the moving time (Runalyze's default, read as stated);
+    (b) a tagged 10k with no `official_time` is timed gun-to-mat (elapsed); (c) an UNTAGGED 21.1 km
+    long run stays out (the distance guess is still marathon-only); (d) a tagged 15k has no model and
+    is skipped; (e) a tagged DNF is skipped; (f) a tagged 5k with an impossible clock fails the pace
+    gate; (g) an untagged marathon still auto-detects; (h) a tagged run on the ignore list is
+    dropped; (i) a tagged marathon keeps the marathon at its official time, 42.2 not measured and
+    inside ±5 %, so unscaled; (j) a row whose `official_distance` is in metres types from the
+    recorded distance; (k) a 5.4 km tag (a course 8 % long) joins as '5k', its time scaled to 5 km by
+    Riegel; (l) a row carrying the official TIME in `official_distance` (seen in older API rows)
+    types from the recorded distance, never as a distance of 15 250 km; (m) a 5.6 km tag (12 % off)
+    stays out; (n) a corrected official time wins over the watch (the recording ran on past the
+    finish); (o) the tagged part of a race saved in two parts (30 km recorded, the race result's
+    distance edited to 42.2, its time still the part's moving time) stays out; (p) the same part
+    with the race time corrected joins at it; (q) an OFFICIALLY MEASURED 20.5 km half is scaled by
+    Riegel although it sits inside ±5 %; (r) the same course not marked measured stands unscaled.
+    In-memory. Idea credited to Andrel666's fork (PR #1)."""
+    import sqlite3 as _sq, json as _j
+    mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+    mem.executescript(
+        "CREATE TABLE activities(id INTEGER PRIMARY KEY, date_time TEXT, date TEXT, sport TEXT, sport_id INTEGER, "
+        "distance REAL, duration REAL, elapsed_time REAL, hr_avg INTEGER, hr_max INTEGER, trimp REAL, raw TEXT);"
+        "CREATE TABLE ignored_activities(id INTEGER PRIMARY KEY, reason TEXT, created_at TEXT);"
+        "CREATE TABLE objectives(id INTEGER PRIMARY KEY, type TEXT, date TEXT, status TEXT, outcome TEXT);")
+    rows = [  # id, date, km, moving s, elapsed s, race_result or None
+        (1, "2019-03-01", 21.11, 6240, 6300, {"official_distance": 21.11, "official_time": 6240, "status": "completed"}),  # (a)
+        (2, "2020-11-10", 10.1, 2760, 2790, {"official_distance": 10.0}),                                               # (b)
+        (3, "2021-04-04", 21.1, 7600, 7700, None),                                                                       # (c)
+        (4, "2021-06-06", 15.0, 4500, 4520, {"official_distance": 15.0}),                                                # (d)
+        (5, "2022-02-25", 14.0, 4300, 4400, {"official_distance": 21.1, "status": "DNF"}),                               # (e)
+        (6, "2022-05-05", 5.0, 100, 100, {"official_distance": 5.0}),                                                    # (f)
+        (7, "2023-02-24", 42.3, 15000, 15100, None),                                                                     # (g)
+        (8, "2023-10-10", 10.0, 2900, 2950, {"official_distance": 10.0}),                                                # (h)
+        (9, "2024-02-23", 42.6, 14800, 14900, {"official_distance": 42.2, "official_time": 14800}),                      # (i)
+        (10, "2024-06-01", 5.05, 1400, 1410, {"official_distance": 5000}),                                               # (j)
+        (11, "2024-09-01", 5.4, 1500, 1500, {"official_distance": 5.4}),                                                 # (k)
+        (12, "2025-05-01", 42.3, 15200, 15300, {"official_distance": 15250}),                                            # (l)
+        (13, "2025-09-01", 5.6, 1600, 1600, {"official_distance": 5.6}),                                                 # (m)
+        (14, "2025-10-01", 21.5, 6500, 7600, {"official_distance": 21.5, "official_time": 6450}),                        # (n)
+        (15, "2025-11-01", 30.0, 10000, 10100, {"official_distance": 42.2, "official_time": 10000}),                     # (o)
+        (16, "2025-12-01", 30.0, 10000, 10100, {"official_distance": 42.2, "official_time": 14400}),                     # (p)
+        (17, "2026-01-10", 20.9, 6350, 6360, {"official_distance": 20.5, "official_time": 6300,
+                                               "officially_measured": True}),                                     # (q)
+        (18, "2026-02-10", 20.9, 6350, 6360, {"official_distance": 20.5, "official_time": 6300}),                        # (r)
+    ]
+    for i, d, km, mv, el, rr in rows:
+        raw = {"id": i}
+        if rr is not None:
+            raw["race_result"] = rr
+        mem.execute("INSERT INTO activities(id,date_time,date,sport,distance,duration,elapsed_time,raw) "
+                    "VALUES(?,?,?,?,?,?,?,?)", (i, d + "T09:00", d, S.RUNNING_SPORT, km, mv, el, _j.dumps(raw)))
+    mem.execute("INSERT INTO ignored_activities(id) VALUES(8)")
+    mem.commit()
+    got = [(r["date"], r["type"], round(r["seconds"], 3)) for r in S._ft_race_corpus(mem)]
+    rg = lambda t, d, std: round(t * (std / d) ** 1.06, 3)       # Riegel, the scaling under test
+    want = [("2019-03-01", "half", 6240), ("2020-11-10", "10k", 2790),
+            ("2023-02-24", "marathon", 15100), ("2024-02-23", "marathon", 14800),
+            ("2024-06-01", "5k", 1410), ("2024-09-01", "5k", round(1500 * (5 / 5.4) ** 1.06, 3)),
+            ("2025-05-01", "marathon", 15300), ("2025-10-01", "half", 6450),
+            ("2025-12-01", "marathon", 14400), ("2026-01-10", "half", rg(6300, 20.5, 21.0975)),
+            ("2026-02-10", "half", 6300)]
+    fail = [] if got == want else [f"corpus {got} != {want}"]
+    if S._tagged_race('{"race_result": "yes"}', 21.1) is not None:
+        fail.append("a non-dict race_result must not count as a tag")
+    if S._tagged_race("not json", 21.1) is not None:
+        fail.append("malformed raw must not count as a tag")
+    if S._tagged_race('{"race_result": {}}', 21.1) != ("half", 21.1, False):
+        fail.append("a tag with no official_distance types from the recorded distance")
+    return _st("det", "race-tags",
+               "Runs tagged as races (5k/10k/half/marathon) calibrate the finish model at their race result's time; "
+               "an officially measured course, or a course 5–10 % off, scaled by Riegel; untagged non-marathons, odd distances, DNFs, impossible clocks and ignored runs stay out",
+               passed=not fail, expect=str(want), got={"corpus": got, "failures": fail or "none"})
+
+
 def _stc_durability_builds():
     """SH-94 — durability_builds: the build-vs-build read behind the durability card's chart/table.
     Hand-computed fixture: three past marathon races (two sharing 2024 → 'Sep 2024'/'Dec 2024' labels,
@@ -24543,9 +24620,9 @@ def _stc_post_race_reckoning():
     import sqlite3
     mem = sqlite3.connect(":memory:"); mem.row_factory = sqlite3.Row
     mem.executescript("CREATE TABLE activities(id INTEGER PRIMARY KEY, date TEXT, date_time TEXT, "
-                      "sport TEXT, distance REAL, duration REAL, elapsed_time REAL);")
+                      "sport TEXT, distance REAL, duration REAL, elapsed_time REAL, raw TEXT);")
     rd = "2026-06-20"
-    mem.executemany("INSERT INTO activities VALUES(?,?,?,?,?,?,?)", [
+    mem.executemany("INSERT INTO activities(id,date,date_time,sport,distance,duration,elapsed_time) VALUES(?,?,?,?,?,?,?)", [
         (1, "2026-06-19", "2026-06-19T10:00:00", "Running", 10.2, 3600, 3600),  # easy 10k decoy, day before
         (2, "2026-06-20", "2026-06-20T10:00:00", "Running", 10.0, 2520, 2520),  # THE 10k race, on race day
     ])
@@ -24555,25 +24632,52 @@ def _stc_post_race_reckoning():
     # §SJ — a race recorded in CHUNKS (watch save + restart mid-race): no single row matches the
     # distance, the split-group's sum does; the biggest part fronts the match.
     mem.execute("DELETE FROM activities")
-    mem.executemany("INSERT INTO activities VALUES(?,?,?,?,?,?,?)", [
+    mem.executemany("INSERT INTO activities(id,date,date_time,sport,distance,duration,elapsed_time) VALUES(?,?,?,?,?,?,?)", [
         (7, "2026-06-20", "2026-06-20T10:00:00", "Running", 6.2, 1560, 1560),
         (8, "2026-06-20", "2026-06-20T10:27:00", "Running", 3.9, 990, 990),   # restart 3 min later
     ])
     act, st = S._race_day_activity(mem, rd, "10k")
     if not (act and st == "finished" and act["id"] == 7 and round(act["distance"], 1) == 10.1):
         fail.append(f"split-race group not matched: {act and dict(act)}/{st}")
+    if act and act["elapsed_time"] != 2550:
+        fail.append(f"split-race gun clock {act['elapsed_time']} (want the parts summed, 2550)")
+    mem.execute("UPDATE activities SET raw='{\"race_result\": {\"official_distance\": 10.0, \"official_time\": 2600}}' WHERE id=7")
+    act, st = S._race_day_activity(mem, rd, "10k")
+    if not (act and act["elapsed_time"] == 2600):
+        fail.append(f"a race result for the whole race on one part stands alone, never summed: {act and act['elapsed_time']} (want 2600)")
+    mem.execute("UPDATE activities SET raw='{\"race_result\": {\"official_distance\": 6.2, \"official_time\": 1560}}' WHERE id=7")
+    act, st = S._race_day_activity(mem, rd, "10k")
+    if not (act and act["elapsed_time"] == 2550):
+        fail.append(f"a race result describing only its own part is not the race: {act and act['elapsed_time']} (want the gun clocks summed, 2550)")
     mem.execute("DELETE FROM activities")
-    mem.execute("INSERT INTO activities VALUES(3, '2026-06-20', '2026-06-20T10:00:00', 'Running', 28.0, 9000, 9000)")  # DNF a marathon at 28k
+    mem.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,elapsed_time) VALUES(3, '2026-06-20', '2026-06-20T10:00:00', 'Running', 28.0, 9000, 9000)")  # DNF a marathon at 28k
     act, st = S._race_day_activity(mem, rd, "marathon")
     if not (act and st == "dnf" and round(act["distance"]) == 28):
         fail.append(f"dnf-detect={act and act['distance']}/{st}")
+    # §33f-4 + race tags — the race clock read through the match: the run's Runalyze race result is
+    # the truth (a corrected official time beats a recording that ran on past the finish; a race
+    # result left at Runalyze's default, the moving time, is read as stated); no race result, the gun.
+    mem.execute("DELETE FROM activities")
+    mem.execute("INSERT INTO activities VALUES(4, '2026-06-20', '2026-06-20T10:00:00', 'Running', 10.4, 2640, "
+                "3600, '{\"race_result\": {\"official_distance\": 10.0, \"official_time\": 2500}}')")
+    act, st = S._race_day_activity(mem, rd, "10k")
+    if not (act and st == "finished" and S._race_seconds(act) == 2500):
+        fail.append(f"race result's official time not read through the match: {act and S._race_seconds(act)} (want 2500)")
+    mem.execute("UPDATE activities SET raw='{\"race_result\": {\"official_distance\": 10.0, \"official_time\": 2640}}'")
+    act, st = S._race_day_activity(mem, rd, "10k")
+    if not (act and S._race_seconds(act) == 2640):
+        fail.append(f"a race result at Runalyze's default (= moving) is read as stated: {act and S._race_seconds(act)} (want 2640)")
+    mem.execute("UPDATE activities SET raw='{}'")
+    act, st = S._race_day_activity(mem, rd, "10k")
+    if not (act and S._race_seconds(act) == 3600):
+        fail.append(f"no race result: the gun clock: {act and S._race_seconds(act)} (want 3600)")
     mem.execute("DELETE FROM activities")
     if S._race_day_activity(mem, rd, "marathon") != (None, None):
         fail.append("expected (None,None) with no race-day activity")
     mem.close()
     return _st("det", "post-race-reckoning",
                "goal-time parser (H:MM vs MM:SS by type, 'finish'→None) + HMS fmt + race-day match "
-               "(race over a decoy training run, DNF detected, none→(None,None))",
+               "(race over a decoy training run, DNF detected, none→(None,None); the race result's time, else the gun clock)",
                passed=not fail, expect="goals parse; race matched not the decoy; DNF flagged",
                got={"failures": fail or "none"})
 
@@ -25579,7 +25683,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_seed_anchor(), lambda: _stc_seed_resync(),
                  lambda: _stc_today_actual(),
                  lambda: _stc_frequency_met(),
-                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_worked_example(),
+                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_race_tags(), lambda: _stc_worked_example(),
                  lambda: _stc_diff_load_fingerprint(), lambda: _stc_cross_phase_freeze(),
                  lambda: _stc_cross_phase_freeze_integration(),
                  lambda: _stc_feasibility_floor(),

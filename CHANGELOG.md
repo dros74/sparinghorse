@@ -10,6 +10,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.95.0] - 2026-11-25
+
+### Added
+
+- **Your races at every distance now calibrate the finish-time prediction.** The prediction learns a personal
+  correction from the races you have run. It used to see only marathons, found by their distance, and races you
+  finished as a goal inside the app, so a half, a 10 km or a 5 km never counted. A run you tagged as a race in
+  Runalyze now joins at any of the four distances the model knows: 5 km, 10 km, half and marathon. A race within
+  5 % of the distance counts as that race. A course 5 to 10 % off, such as a company run of about 5.4 km, counts
+  too, with its time scaled to the distance by Riegel's formula. A race result whose distance you mark as officially
+  measured is taken as the course, so a half run on a measured 20.5 km course is scaled to the full distance too.
+  A race further off, a race marked as not finished, an impossible pace and a run on your ignore list stay out.
+  More races put more evidence under the correction, and the prediction's range narrows when they agree. The idea
+  comes from Andrel666's fork ([PR #1](https://github.com/Andrel666/sparinghorse/pull/1)).
+
+### Changed
+
+- **A race is timed by its race result in Runalyze.** The race time in the run's Runalyze race result is the time
+  the prediction learns from and the time a past prediction is scored against. A run with no race result is timed
+  gun to mat, by the watch's elapsed clock, as before. Runalyze fills a new race result with the run's moving time,
+  which leaves out the seconds you stood at an aid station, so a race with stops is worth correcting there: type
+  its chip time as the race time. That is also how to fix a recording that ran on past the finish line. On a race
+  saved in two parts on the watch, a race result whose distance is the whole race counts as the race; one that
+  still holds a single part's distance and time stays out.
+
 ## [0.94.7] - 2026-11-24
 
 ### Fixed

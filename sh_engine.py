@@ -52,7 +52,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.94.7"
+ENGINE_VERSION = "0.95.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -6612,6 +6612,10 @@ FT_LADDER_TRAIL_DAYS = 56   # trailing window for "longest long" race-readiness 
 # anchor — it declines to call it today.
 FT_ANCHOR_TRAIL_DAYS = FT_LADDER_TRAIL_DAYS
 FT_MARA_TOL = 0.04      # historical race auto-detect: distance within ±4% of the marathon
+FT_RACE_TAG_TOL = 0.05  # a run tagged as a race within ±5% of a standard distance is that race (GPS noise)
+FT_RACE_NEAR_TOL = 0.10  # 5–10% off: a non-standard course near it, its time scaled to the distance (Riegel)
+FT_RIEGEL_K = 1.06       # Riegel (1981): T2 = T1 · (D2 / D1)^1.06
+FT_RACE_PACE_MIN = (2.5, 12.0)   # min/km sanity gate for a tagged race (a mis-tag, a walk, a bad clock)
 FT_MIN_CTL = {"marathon": 45, "half": 35, "10k": 25, "5k": 20}   # healthy-finish floors (§PER1)
 
 # §FT3 — the prediction is a BAND, never a point (my decision: the range is the headline; a
@@ -6959,26 +6963,124 @@ def _ft_state_at(db, race_iso):
     return sm, ctl, long_km
 
 
+def _race_result(raw):
+    """The Runalyze `race_result` block of an activity's raw row (a JSON string or a dict), or None
+    when the run is not tagged as a race or the raw is unreadable."""
+    try:
+        rr = (json.loads(raw) if isinstance(raw, str) else raw or {}).get("race_result")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return rr if isinstance(rr, dict) else None
+
+
 def _race_seconds(act):
-    """§33f-4 — a race result is gun-to-mat, not moving time: the elapsed clock when the row carries
-    one, the moving duration otherwise. ONE definition for every consumer — the corpus that
-    CALIBRATES the model (`_ft_race_corpus`) and the ledger that SCORES it (`_ft_prediction_score`,
-    the §6s reckoning) must measure the same thing, or every stopped-clock second at an aid station
-    reads back as prediction error and quietly biases the shrinkage. Accepts a sqlite3.Row or the
-    §SJ split-group dict from `_race_day_activity`."""
+    """§33f-4 — ONE race clock for every consumer: the corpus that CALIBRATES the model
+    (`_ft_race_corpus`) and the ledger that SCORES it (`_ft_prediction_score`, the §6s reckoning)
+    must measure the same thing, or the gap between two clocks reads back as prediction error and
+    biases the shrinkage. Accepts a sqlite3.Row or the §SJ split-group dict from `_race_day_activity`.
+
+    The run's Runalyze race result is the truth: its official time when the row carries one
+    (`_official_time`), which is where the runner corrects a race (a chip time, a recording that ran
+    on past the finish). Otherwise gun-to-mat (`_gun_seconds`). Runalyze fills a new race result's
+    official time with the run's moving time, which drops the seconds stood at an aid station; a
+    race result left at that default is still read as stated, and the runner fixes it there."""
     if act is None:
         return None
+    return _official_time(act) or _gun_seconds(act)
+
+
+def _gun_seconds(act):
+    """The watch's gun-to-mat clock: the elapsed time when the row carries one, the moving
+    duration otherwise (the §SJ group dict may be assembled without an elapsed sum)."""
     try:
         e = act["elapsed_time"]
-    except (KeyError, IndexError):        # §SJ group dict assembled without an elapsed sum
+    except (KeyError, IndexError):
         e = None
     return e or act["duration"]
+
+
+def _official_time(act, course_km=None):
+    """The official time in an activity row's Runalyze race result, in seconds, else None (no race
+    result, or a row selected without `raw`, or the §SJ group dict). With `course_km`, only when the
+    race result's official distance is within ±FT_RACE_NEAR_TOL of it: on a race saved in parts, a
+    race result created on one part carries that part's own distance and moving time, not the race."""
+    try:
+        rr = _race_result(act["raw"])
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not rr:
+        return None
+    try:
+        t = float(rr.get("official_time") or 0)
+        if course_km:
+            d = float(rr.get("official_distance") or 0)
+            if not 0 < d <= 200 or abs(d - course_km) / course_km > FT_RACE_NEAR_TOL:
+                return None
+    except (TypeError, ValueError):
+        return None
+    return t if t > 0 else None
+
+
+_RACE_NOT_FINISHED = {"dnf", "dns", "did_not_finish", "did_not_start", "not_finished",
+                      "cancelled", "canceled", "aborted"}
+
+
+def _tagged_race(raw, distance_km):
+    """A run tagged as a race in Runalyze (`race_result` in its raw row) → (race type, course km,
+    measured), else None.
+
+    A tag is the runner's own word that the run was a race, so, unlike the distance guess, it can
+    admit a 5k, 10k or half. The type comes from `official_distance` (kilometres, as Runalyze and its
+    export's Raceresult.json both store it), else the recorded distance, and must sit within
+    ±FT_RACE_NEAR_TOL of a RACE_KM distance: a 13 km race has no model and is skipped. An
+    `official_distance` above 200 is not a distance in kilometres (rows have been seen carrying
+    metres, and rows carrying the official TIME in that field), so the recorded distance types the
+    run instead. A result whose status says it was not finished is skipped. `measured` is the race
+    result's own `officially_measured` flag: the runner's word that the official distance is the
+    measured course, not the watch's reading (Runalyze fills a new race result's official distance
+    with the recorded one). The course km and `measured` let the caller scale the time to the
+    standard distance (`_ft_race_to_standard`); the time itself is `_race_seconds`, the one race
+    clock. Idea credited to Andrel666's fork (PR #1)."""
+    rr = _race_result(raw)
+    if rr is None:
+        return None
+    if str(rr.get("status") or "").strip().lower().replace(" ", "_") in _RACE_NOT_FINISHED:
+        return None
+    try:
+        recorded = float(distance_km or 0)
+        km = float(rr.get("official_distance") or 0)
+    except (TypeError, ValueError):
+        return None
+    measured = 0 < km <= 200 and bool(rr.get("officially_measured"))
+    if not 0 < km <= 200:
+        km = recorded
+    if km <= 0:
+        return None
+    typ = min(RACE_KM, key=lambda t: abs(km - RACE_KM[t]) / RACE_KM[t])
+    if abs(km - RACE_KM[typ]) / RACE_KM[typ] > FT_RACE_NEAR_TOL:
+        return None
+    return typ, km, measured
+
+
+def _ft_race_to_standard(seconds, km, typ, measured=False):
+    """A race time on a course `km` long, as the time at `typ`'s standard distance, by Riegel's
+    T2 = T1 · (D2 / D1)^FT_RIEGEL_K. A `measured` course (officially measured, per the race
+    result) is scaled at any gap: 1:45:00 on a 20.5 km course is about 1:48:15 at the half. A GPS reading is not a course
+    length: within ±FT_RACE_TAG_TOL the course IS the standard distance (a watch reads a measured
+    course long or short) and the time stands; beyond it, up to FT_RACE_NEAR_TOL, the course really
+    differs and the time is scaled. Example: 25:00 on a GPS 5.4 km → about 23:03 at 5 km."""
+    std = RACE_KM[typ]
+    if not km or (not measured and abs(km - std) / std <= FT_RACE_TAG_TOL):
+        return seconds
+    return seconds * (std / km) ** FT_RIEGEL_K
 
 
 def _ft_race_corpus(db):
     """The runner's raced datapoints: historical marathons auto-detected by distance (within
     ±FT_MARA_TOL of 42.195 — a marathon is never a casual training distance; shorter races are NOT
-    auto-detected, a 21.1 km row is usually just a long run) + resolved race objectives with a
+    auto-detected, a 21.1 km row is usually just a long run) + runs the runner TAGGED as a race in
+    Runalyze at any standard distance (`_tagged_race`; a tag beats the distance guess on the same
+    date; a course 5–10 % off is scaled to the distance) + resolved race objectives with a
     finished result (§RL outcome), deduped by date. Sorted oldest-first."""
     lo, hi = RACE_KM["marathon"] * (1 - FT_MARA_TOL), RACE_KM["marathon"] * (1 + FT_MARA_TOL)
     drop = dropped_ids(db)
@@ -6989,6 +7091,26 @@ def _ft_race_corpus(db):
         if r["id"] in drop or not secs or not (150 <= secs / 60 <= 480):   # jog/walk sanity gates
             continue
         races[r["date"]] = {"date": r["date"], "type": "marathon", "seconds": secs}
+    for r in db.execute("SELECT id, date, distance, duration, elapsed_time, raw FROM activities WHERE " +
+                        RUN_FAMILY_SQL + " AND json_extract(raw,'$.race_result') IS NOT NULL").fetchall():
+        tag = _tagged_race(r["raw"], r["distance"])
+        if r["id"] in drop or not tag or not r["date"]:
+            continue
+        typ, km, measured = tag
+        # a race saved in parts (§SJ) carries its tag on one part. When that part's recording
+        # misses the course and the race result still holds the part's own moving time (Runalyze's
+        # default), the clock is a fraction of the race: out. A corrected official time stands.
+        ot = _official_time(r)
+        if (abs((r["distance"] or 0) - km) / km > FT_RACE_NEAR_TOL
+                and (ot is None or abs(ot - (r["duration"] or 0)) < 1)):
+            continue
+        secs = _race_seconds(r)                       # the race result's time, else gun-to-mat
+        if not secs:
+            continue
+        secs = _ft_race_to_standard(secs, km, typ, measured)
+        if not (FT_RACE_PACE_MIN[0] <= secs / 60 / RACE_KM[typ] <= FT_RACE_PACE_MIN[1]):
+            continue
+        races[r["date"]] = {"date": r["date"], "type": typ, "seconds": secs}
     for o in db.execute("SELECT date, type, outcome FROM objectives WHERE status='done'").fetchall():
         try:
             oc = json.loads(o["outcome"] or "{}")
