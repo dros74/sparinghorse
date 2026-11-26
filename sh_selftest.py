@@ -16269,6 +16269,431 @@ def _stc_race_tags():
                passed=not fail, expect=str(want), got={"corpus": got, "failures": fail or "none"})
 
 
+def _max_runs_weeks(plan):
+    """Every laid week of a plan, once (a chain repeats weeks across its segments)."""
+    out, seen = [], set()
+
+    def walk(x):
+        if isinstance(x, dict):
+            if isinstance(x.get("weeks"), list):
+                for w in x["weeks"]:
+                    if isinstance(w, dict) and "sessions" in w and (w.get("start"), w.get("phase")) not in seen:
+                        seen.add((w.get("start"), w.get("phase")))
+                        out.append(w)
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(plan)
+    return out
+
+
+def _stc_max_runs():
+    """SH-142 — the athlete's ceiling on runs a week (3 to 6). (a) the parser takes 3–6 and nothing
+    else, and the settings layer refuses the rest out loud; (b) a race on a day the lay rested, in a
+    week already at the ceiling, gives back the week's shortest easy run and its load; (c) golden
+    mid-base at 3 and 4 runs and the two-A chain at 3: no week lays more runs than the ceiling, the
+    long run stays the week's longest, a week at the ceiling keeps an easy run beside the long run
+    (at 3 runs a base week used to become progression + tempo + long), the load the days cannot hold
+    sheds and the week says so (`cap_held` with `rest_shed_km`), and at 4 runs no week's intent
+    passes 1.5 × what it lays (the held bound: the search used to climb to 120 km of intent on a
+    67 km week); the away-week golden at 3 runs too, whose §AV days come from the week's own run
+    count and not the layout lookup; (d) the straddle week, two runs already done by Wednesday: at 3 runs only the long
+    run is left ahead, and with a B race on Saturday (a rest day at 3 runs) the race alone is, its
+    day taking the last slot; (e) `_distribute_week` called directly on a 5-run Base week lays 3 runs at a
+    ceiling of 3, whatever the charge. From the second-model refutation (25 Nov): (f) a race on a rested
+    day keeps the week's last easy run and gives back its quality session, and an A-race's post-race
+    days (trimmed from the published week) are not counted; (g) caution at 3 runs: no easy run longer
+    than the long run, and the weeks that held load back say so; (h) away weeks at 3 and 4 runs lay no
+    more than uncapped; (i) no capped week's intent passes its uncapped intent by more than 2 % (the
+    quality sessions are sized off it); (j) THE SHADOW PASS (owner's call, 26 Nov): no capped run is
+    longer than the uncapped road's same week (long run, longest easy run; the mid-base, two-A chain and
+    away-week goldens at 3 and 4), and on mid-base at 3 every building week's long run is the uncapped
+    one's (the road does not shrink: searched on its own capped history it fell to 14 km in the build);
+    (k) a ceiling of 5 leaves mid-base and the two-A chain byte-identical (the
+    low-frequency rules apply only to a week the ceiling lowered); (l) the taper golden's race week at 3
+    runs carries no "held" label, and `_trim_post_race` drops the label from a race week it trims:
+    the days after the race are not asked of the athlete. From the second refutation (26 Nov): (m) a
+    capped straddle remainder re-laid on a Wednesday keeps Thursday's pinned tempo a tempo; (n) days ahead
+    the ceiling drops from a straddle week are flagged with their km (three runs done by Wednesday at 3:
+    nothing ahead, the week says what it held); (o) with an A half on Saturday, the slot goes to the run
+    before the race, not to Sunday's, which the trim removes; (p) an away week whose days are the uncapped
+    week's lays as it does uncapped (golden away-week at 4, 6 and 13 Jul); (q) no shadow state outlives a
+    plan: after a capped `generate_plan` the ceiling reads as set and nothing is lifted or recorded; (r) a
+    caution week toward a 10 km race at 3 runs, where the race's long-run limit and the ceiling both cut:
+    the two chips add up to what the week shed, each cut counted once. From the third refutation (26 Nov),
+    the capped plan replays the road's decisions: (s) a pulled deload (away-week at 3, today 2 Jul: the
+    down week is 24 Aug in both, and lighter than the build week after it); (t) a check-in ease applied
+    once (mid-base, ×0.7 for two weeks, at 3: the long run of 6 Jul is the uncapped one); (u) a week the
+    road spreads past the ceiling is the ceiling's (mid-base at 5, today 29 Jun: no easy run longer than
+    uncapped, no intent above it); (v) an away week's share (away-week at 3, today 30 Jun: 6 Jul's intent
+    is the uncapped one); (w) the road's charge on a week the ceiling does not lower (two-A chain at 4:
+    the recovery week of 14 Sep, 4 runs in both, is the uncapped one); (x) a race on the long-run day keeps the chip (mid-base + a B 10 km
+    on Sunday 19 Jul at 3); (y) the quality strip (cold-start at 3: 7 Sep all easy, as uncapped). No cap:
+    det/golden-plans holds every plan byte-identical. Idea credited to
+    Andrel666's fork (PR #2)."""
+    fails, got = [], {}
+    prev = E.max_runs()
+    try:
+        # (a)
+        for txt, want in (("4", 4), (" 3 ", 3), ("6", 6), ("2", None), ("7", None), ("x", None), ("", None), (None, None)):
+            if E._parse_max_runs(txt) != want:
+                fails.append(f"parse {txt!r} → {E._parse_max_runs(txt)} (want {want})")
+        for txt, ok in (("4", True), ("", True), ("7", False), ("2", False), ("four", False)):
+            if S.validate_setting("max_runs_per_week", txt)[0] != ok:
+                fails.append(f"validate {txt!r} should be {'accepted' if ok else 'refused'}")
+        # (b)
+        E.set_max_runs("3")
+        sess = [{"date": "2026-07-07", "kind": "easy", "km": 8.0, "trimp": 70.0},
+                {"date": "2026-07-09", "kind": "easy", "km": 6.0, "trimp": 50.0},
+                {"date": "2026-07-12", "kind": "long", "km": 16.0, "trimp": 130.0}]
+        dt = {x["date"]: x["trimp"] for x in sess}
+        race = {"date": "2026-07-11", "km": 10.0, "pace_sec": 270, "zone": "threshold",
+                "label": "fixture 10k", "tune_up": True}
+        kept, kdt = E._place_race(sess, dt, race, S._date("2026-07-06"))
+        runs = [x["date"] for x in kept if (x.get("km") or 0) > 0]
+        if runs != ["2026-07-07", "2026-07-11", "2026-07-12"] or kdt.get("2026-07-09", 0.0) != 0.0:
+            fails.append(f"race on a rest day at the ceiling: runs {runs}, Thursday's load {kdt.get('2026-07-09')}"
+                         " (want the 6 km easy run and its load given back)")
+        # (f) the last easy run stays; the quality session goes
+        sq = [{"date": "2026-07-07", "kind": "interval", "km": 9.0, "trimp": 90.0},
+              {"date": "2026-07-09", "kind": "easy", "km": 12.0, "trimp": 100.0},
+              {"date": "2026-07-12", "kind": "long_mp", "km": 24.0, "trimp": 220.0}]
+        kq, _ = E._place_race(sq, {x["date"]: x["trimp"] for x in sq}, race, S._date("2026-07-06"))
+        if [x.get("kind") for x in kq if (x.get("km") or 0) > 0] != ["easy", "race", "long_mp"]:
+            fails.append(f"race at the ceiling with one easy run: {[x.get('kind') for x in kq]} "
+                         "(want the interval given back, the easy run kept)")
+        # (f) an A-race on Saturday: Sunday's run is trimmed later, so the week has room for both easy runs
+        a_race = dict(race, tune_up=False, label="fixture A")
+        ka, _ = E._place_race(sess, dt, a_race, S._date("2026-07-06"))
+        if len([x for x in ka if (x.get("km") or 0) > 0 and x["date"] <= "2026-07-11"]) != 3:
+            fails.append(f"A-race on Saturday at 3 runs: {[(x['date'], x.get('kind')) for x in ka]} "
+                         "(want both easy runs before it kept)")
+        E.set_max_runs(None)
+        kept, _ = E._place_race(sess, dt, race, S._date("2026-07-06"))
+        if len([x for x in kept if (x.get("km") or 0) > 0]) != 4:
+            fails.append("no ceiling: a race on a rest day must stay an added run")
+        # (c)
+        scen = {n: (kw, ex, rg) for n, kw, ex, rg in _golden_scenarios()}
+        golden = {n: {w["start"]: w for w in _max_runs_weeks(S.json.loads(
+                      (GOLDEN_DIR / f"{n}.json").read_text(encoding="utf-8")))}
+                  for n in ("mid-base", "away-week", "caution")}
+        golden_ph = {n: {(w["start"], w.get("phase")): w for w in _max_runs_weeks(S.json.loads(
+                         (GOLDEN_DIR / f"{n}.json").read_text(encoding="utf-8")))}
+                     for n in ("mid-base", "away-week", "multi-a-chain")}
+        for name, cap in (("mid-base", 3), ("mid-base", 4), ("multi-a-chain", 3), ("multi-a-chain", 4),
+                          ("away-week", 3), ("away-week", 4)):
+            E.set_max_runs(str(cap))
+            plan = S.json.loads(_golden_build(*scen[name]))
+            if name in golden:
+                for w in _max_runs_weeks(plan):
+                    g = golden[name].get(w["start"])
+                    if not g or w.get("phase") != g.get("phase"):
+                        continue
+                    if (w.get("intent_km") or 0) > 1.02 * (g.get("intent_km") or 0) + 0.5:   # (i)
+                        fails.append(f"{name} at {cap}: week {w['start']} intent {w.get('intent_km')} "
+                                     f"past the uncapped {g.get('intent_km')}")
+                    if name == "away-week" and "2026-07-06" <= w["start"] <= "2026-07-13":    # (h)
+                        _km = lambda x: sum(s["km"] for s in x["sessions"] if (s.get("km") or 0) > 0
+                                            and (s.get("kind") or "") != "rest")
+                        if _km(w) > _km(g) + 0.5:
+                            fails.append(f"away-week at {cap}: week {w['start']} lays {_km(w):.1f} km, "
+                                         f"uncapped {_km(g):.1f}")
+            if name in golden_ph:                                                            # (j)
+                _rk = lambda x: [r for r in x["sessions"] if (r.get("km") or 0) > 0
+                                 and (r.get("kind") or "") != "rest"]
+                _mx = lambda rs, f: max([r["km"] for r in rs if f(r.get("kind") or "")] or [0.0])
+                for w in _max_runs_weeks(plan):
+                    g = golden_ph[name].get((w["start"], w.get("phase")))
+                    if not g or w.get("frozen"):
+                        continue
+                    for what, f in (("long run", lambda k: k.startswith("long")), ("easy run", lambda k: k == "easy")):
+                        a, b = _mx(_rk(w), f), _mx(_rk(g), f)
+                        if a and b and a > b + 0.15:
+                            fails.append(f"{name} at {cap}: week {w['start']} {what} {a} km, longer than "
+                                         f"the uncapped road's {b}")
+                        if (name == "mid-base" and cap == 3 and what == "long run" and w.get("role") == "build"
+                                and a + 1.0 < b):
+                            fails.append(f"mid-base at 3: building week {w['start']} long run {a} km, "
+                                         f"under the uncapped road's {b} (the road shrinks)")
+            over, flat, no_easy, held, runaway = [], [], [], 0, []
+            for w in _max_runs_weeks(plan):
+                ss = [x for x in w["sessions"] if (x.get("kind") or "") != "rest" and (x.get("km") or 0) > 0]
+                if len(ss) > cap:
+                    over.append((w["start"], len(ss)))
+                longs = [x["km"] for x in ss if (x.get("kind") or "").startswith("long")]
+                rest = [x for x in ss if not (x.get("kind") or "").startswith("long") and x.get("kind") != "race"]
+                if longs and rest and max(x["km"] for x in rest) > max(longs) + 1e-9:
+                    flat.append(w["start"])
+                if len(ss) == cap and longs and rest and not any(x.get("kind") == "easy" for x in rest):
+                    no_easy.append(w["start"])
+                if w.get("cap_held") and w.get("rest_shed_km"):
+                    held += 1
+                laid = sum(x["km"] for x in ss)
+                if cap == 4 and laid and (w.get("intent_km") or 0) > 1.5 * laid:
+                    runaway.append((w["start"], w.get("intent_km"), round(laid, 1)))
+            got[f"{name}@{cap}"] = {"weeks": len(_max_runs_weeks(plan)), "held": held}
+            for what, bad in (("over the ceiling", over), ("long run not the longest", flat),
+                              ("no easy run beside the long run", no_easy), ("intent past 1.5 × laid", runaway)):
+                if bad:
+                    fails.append(f"{name} at {cap}: {what}: {bad[:3]}")
+            if not held:
+                fails.append(f"{name} at {cap}: no week says what the ceiling held back")
+
+        # (g)
+        E.set_max_runs("3")
+        cplan = S.json.loads(_golden_build(*scen["caution"]))
+        c_flat, c_held = [], 0
+        for w in _max_runs_weeks(cplan):
+            ss = [x for x in w["sessions"] if (x.get("km") or 0) > 0]
+            longs = [x["km"] for x in ss if (x.get("kind") or "").startswith("long")]
+            easies = [x["km"] for x in ss if x.get("kind") == "easy"]
+            if longs and easies and max(easies) > max(longs) + 1e-9:
+                c_flat.append((w["start"], max(longs), max(easies)))
+            c_held += bool(w.get("cap_held"))
+        got["caution@3"] = {"held": c_held}
+        if c_flat:
+            fails.append(f"caution at 3: an easy run longer than the long run: {c_flat[:3]}")
+        if not c_held:
+            fails.append("caution at 3: no week says what the ceiling held back")
+        # (l)
+        tplan = S.json.loads(_golden_build(*scen["taper"]))
+        _rw = [w["start"] for w in _max_runs_weeks(tplan)
+               if any(x.get("kind") == "race" for x in w["sessions"]) and w.get("cap_held")]
+        if _rw:
+            fails.append(f"taper at 3: race week {_rw} says the ceiling held load back")
+        _pl = {"taper": {"weeks": [{"start": "2026-07-06", "cap_held": True, "rest_gated": True,
+                                    "rest_shed_km": 2.7, "sessions": [
+                                        {"date": "2026-07-07", "kind": "easy", "km": 6.0, "trimp": 50.0},
+                                        {"date": "2026-07-11", "kind": "race", "km": 21.1, "trimp": 250.0},
+                                        {"date": "2026-07-12", "kind": "easy", "km": 5.0, "trimp": 40.0}]}]}}
+        E._trim_post_race(_pl, [{"date": "2026-07-11"}], S._date("2026-07-06"))
+        _tw = _pl["taper"]["weeks"][0]
+        if any(k in _tw for k in ("cap_held", "rest_gated", "rest_shed_km")) or len(_tw["sessions"]) != 2:
+            fails.append(f"_trim_post_race on a capped race week kept {sorted(k for k in _tw if k in ('cap_held', 'rest_gated', 'rest_shed_km'))}")
+        # (k)
+        E.set_max_runs("5")
+        for name in ("mid-base", "multi-a-chain"):
+            if _golden_build(*scen[name]) != (GOLDEN_DIR / f"{name}.json").read_text(encoding="utf-8"):
+                fails.append(f"{name} at 5 runs differs from its golden (no week runs more than 5)")
+        # (d)
+        def _done(db, today):
+            row = db.execute("SELECT * FROM activities WHERE LOWER(sport) LIKE '%run%' ORDER BY date DESC LIMIT 1").fetchone()
+            for i, day in enumerate(("2026-06-29", "2026-06-30")):
+                d = dict(row)
+                d.update(id=990001 + i, date=day, date_time=day + "T07:00:00")
+                db.execute(f"INSERT INTO activities ({','.join(d)}) VALUES ({','.join('?' * len(d))})", list(d.values()))
+        E.set_max_runs("3")
+        w = next(w for w in _max_runs_weeks(S.json.loads(_golden_build({}, _done, None))) if w["start"] == "2026-06-29")
+        ahead = [x for x in w["sessions"] if x["date"] > GOLDEN_TODAY and (x.get("km") or 0) > 0]
+        got["straddle@3"] = {"runs_done": w.get("runs_done"), "ahead": [(x["date"], x.get("kind")) for x in ahead]}
+        if w.get("runs_done") != 2 or [x.get("kind") for x in ahead] != ["long"]:
+            fails.append(f"two runs done by Wednesday at 3 runs: {got['straddle@3']} (want the long run alone ahead)")
+        def _done_race(db, today):
+            _done(db, today)
+            db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) VALUES "
+                       "('10k','Fixture 10k','2026-07-04','45:00','B','upcoming','2026-01-01T00:00:00+00:00')")
+        w = next(w for w in _max_runs_weeks(S.json.loads(_golden_build({}, _done_race, None))) if w["start"] == "2026-06-29")
+        ahead = [(x["date"], x.get("kind")) for x in w["sessions"] if x["date"] > GOLDEN_TODAY and (x.get("km") or 0) > 0]
+        got["straddle+race@3"] = ahead
+        if ahead != [("2026-07-04", "race")]:
+            fails.append(f"two runs done and a race on a rest day at 3 runs: {ahead} (want the race alone ahead)")
+        global GOLDEN_TODAY
+        _gt = GOLDEN_TODAY
+
+        def _runs_on(days):
+            def f(db, today):
+                row = db.execute("SELECT * FROM activities WHERE LOWER(sport) LIKE '%run%' "
+                                 "ORDER BY date DESC LIMIT 1").fetchone()
+                for i, day in enumerate(days):
+                    d = dict(row)
+                    d.update(id=990101 + i, date=day, date_time=day + "T07:00:00")
+                    db.execute(f"INSERT INTO activities ({','.join(d)}) VALUES ({','.join('?' * len(d))})",
+                               list(d.values()))
+            return f
+        _wk0 = lambda plan: next(w for w in _max_runs_weeks(plan) if w["start"] == "2026-06-29")
+        _ks = lambda w, frm: [(x["date"], x.get("kind")) for x in w["sessions"]
+                              if x["date"] >= frm and (x.get("km") or 0) > 0 and (x.get("kind") or "") != "rest"]
+        try:
+            # (n) three runs done by Wednesday, today Thursday, 3 runs: nothing ahead, and the week says so
+            GOLDEN_TODAY = "2026-07-02"
+            w = _wk0(S.json.loads(_golden_build({}, _runs_on(("2026-06-29", "2026-06-30", "2026-07-01")), None)))
+            got["trim@3"] = {"ahead": _ks(w, "2026-07-02"), "held": w.get("cap_held"), "shed": w.get("rest_shed_km")}
+            if _ks(w, "2026-07-02") or not (w.get("cap_held") and (w.get("rest_shed_km") or 0) > 0):
+                fails.append(f"three runs done at 3 runs: {got['trim@3']} (want nothing ahead, flagged with its km)")
+            # (o) an A half on Saturday, Tuesday's run done, today Wednesday, 3 runs
+            GOLDEN_TODAY = "2026-07-01"
+
+            def _a_half(db, today):
+                _runs_on(("2026-06-30",))(db, today)
+                db.execute("DELETE FROM objectives")
+                db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) VALUES "
+                           "('half','Fixture half','2026-07-04','1:45','A','upcoming','2026-01-01T00:00:00+00:00')")
+            w = _wk0(S.json.loads(_golden_build({}, _a_half, None)))
+            got["a-race@3"] = _ks(w, "2026-07-01")
+            if ("2026-07-02", "easy") not in got["a-race@3"]:
+                fails.append(f"A half on Saturday at 3 runs: ahead {got['a-race@3']} (want Thursday's easy run kept)")
+            # (m) Tuesday over-run forces the remainder re-lay; the week's quality pinned ahead stays itself
+            _orig_gb = E.generate_block
+            _q = [{"component": "ssmax", "frac": 0.18, "kind": "progression", "label": "progression run",
+                   "structure": "progression", "zone": "marathon"},
+                  {"component": "ssmax", "frac": 0.06, "kind": "tempo", "label": "cruise tempo",
+                   "structure": "continuous", "zone": "threshold"}]
+
+            def _gb(shape, block_start, *a, **k):
+                if str(block_start)[:10] == "2026-06-29":
+                    shape = [dict(x) for x in shape]
+                    shape[0]["quality"] = [dict(q) for q in _q]
+                return _orig_gb(shape, block_start, *a, **k)
+
+            def _overrun(db, today):
+                _runs_on(("2026-06-30",))(db, today)
+                db.execute("UPDATE activities SET distance=25, duration=7500, trimp=212 WHERE id=990101")
+            E.generate_block = _gb
+            try:
+                kinds = {}
+                for cap in (None, "4"):
+                    E.set_max_runs(cap)
+                    w = _wk0(S.json.loads(_golden_build({}, _overrun, None)))
+                    kinds[cap or "-"] = [k for d, k in _ks(w, "2026-07-01") if k not in ("easy", "long", "rest")]
+            finally:
+                E.generate_block = _orig_gb
+            got["pinned-q@4"] = kinds
+            if kinds.get("4") != kinds.get("-"):
+                fails.append(f"remainder re-lay at 4 runs: quality ahead {kinds.get('4')}, uncapped {kinds.get('-')}")
+        finally:
+            GOLDEN_TODAY = _gt
+        # (p) the away week whose days are the uncapped week's: the goldens, and a Base week with two
+        # sessions whose four away days leave three days either way (progression + tempo + long uncapped;
+        # the n − 2 rule would drop the tempo if the ceiling claimed the week)
+        _wq = next(w for w in S.base_shape(4, 55) if w.get("runs") == 5 and not S._is_down(w.get("intent")))
+        _wq = dict(_wq, quality=[
+            {"component": "ssmax", "frac": 0.18, "kind": "progression", "label": "progression run",
+             "structure": "progression", "zone": "marathon"},
+            {"component": "ssmax", "frac": 0.06, "kind": "tempo", "label": "cruise tempo",
+             "structure": "continuous", "zone": "threshold"}])
+        _zq = {"easy_top": 430, "easy": 460, "marathon": 360, "threshold": 330, "interval": 300}
+        _lays = {}
+        for cap in (None, "3"):
+            E.set_max_runs(cap)
+            _w = dict(_wq, runs_uncapped=5, runs=3) if cap else _wq
+            _d, _ = E._av_run_days(_w["runs"], [0, 2, 4, 5])
+            _ss, _ = S._distribute_week(_w, S._date("2026-08-03"), 600.0, 430, _zq, days_override=_d,
+                                        av_blocked=[0, 2, 4, 5], long_km_cap=25.0)
+            _lays[cap or "-"] = [(x["date"], x.get("kind"), x.get("km")) for x in _ss if (x.get("km") or 0) > 0]
+        if _lays["3"] != _lays["-"]:
+            fails.append(f"away week left with three days at 3 runs: {_lays['3']}, uncapped {_lays['-']}")
+        E.set_max_runs("4")
+        _aw = {w["start"]: w for w in _max_runs_weeks(S.json.loads(_golden_build(*scen["away-week"])))}
+        for st in ("2026-07-06", "2026-07-13"):
+            a, b = _aw.get(st) or {}, golden["away-week"].get(st) or {}
+            _sig = lambda x: ([(r["date"], r.get("kind"), r.get("km")) for r in x.get("sessions") or []
+                               if (r.get("km") or 0) > 0], x.get("cap_held"), x.get("rest_shed_km"))
+            if _sig(a) != _sig(b):
+                fails.append(f"away-week at 4: week {st} {_sig(a)} differs from uncapped {_sig(b)}")
+        # (s)–(y) — the road's decisions, replayed
+        _gt2 = GOLDEN_TODAY
+
+        def _bw(name, cap, today=None, extra=None):
+            kw, ex, rg = scen[name]
+
+            def ex2(db, t):
+                if ex:
+                    ex(db, t)
+                if extra:
+                    extra(db, t)
+            globals()["GOLDEN_TODAY"] = today or _gt2
+            E.set_max_runs(cap)
+            try:
+                return {w["start"]: w for w in _max_runs_weeks(S.json.loads(_golden_build(kw, ex2, rg)))}
+            finally:
+                globals()["GOLDEN_TODAY"] = _gt2
+        _rk = lambda w: [r for r in (w or {}).get("sessions") or [] if (r.get("km") or 0) > 0
+                         and (r.get("kind") or "") != "rest"]
+        _lg = lambda w: max([r["km"] for r in _rk(w) if (r.get("kind") or "").startswith("long")] or [0.0])
+        try:
+            u, c = _bw("away-week", None, "2026-07-02"), _bw("away-week", "3", "2026-07-02")     # (s)
+            _roles = [(st, (u.get(st) or {}).get("role"), (c.get(st) or {}).get("role")) for st in ("2026-08-24", "2026-08-31")]
+            _km = lambda w: sum(r["km"] for r in _rk(w))
+            if any(a != b for _, a, b in _roles) or not _km(c.get("2026-08-24")) < _km(c.get("2026-08-31")):
+                fails.append(f"pulled deload at 3 runs: roles {_roles}, capped km "
+                             f"{_km(c.get('2026-08-24')):.1f} / {_km(c.get('2026-08-31')):.1f}")
+
+            def _tired(db, today):                                                             # (t)
+                d, _ = S.clamp_adjustment({"situation": "tired", "volume_multiplier": 0.7, "scope_days": 14,
+                                           "summary": "fixture"}, today.isoformat())
+                db.execute("INSERT INTO adjustments (created_at, note, directive, applies_from, applies_until, "
+                           "active, medical) VALUES (?,?,?,?,?,1,0)",
+                           (S._now_iso(), "tired", S.json.dumps(d), d["applies_from"], d["applies_until"]))
+            u, c = _bw("mid-base", None, extra=_tired), _bw("mid-base", "3", extra=_tired)
+            if abs(_lg(c.get("2026-07-06")) - _lg(u.get("2026-07-06"))) > 0.15:
+                fails.append(f"eased week at 3 runs: long run {_lg(c.get('2026-07-06'))} km, uncapped "
+                             f"{_lg(u.get('2026-07-06'))} (the ease applied twice)")
+            u, c = _bw("mid-base", None, "2026-06-29"), _bw("mid-base", "5", "2026-06-29")         # (u)
+            for st, w in c.items():
+                g = u.get(st)
+                if not g or w.get("frozen"):
+                    continue
+                _ez = lambda x: max([r["km"] for r in _rk(x) if r.get("kind") == "easy"] or [0.0])
+                if _ez(w) > _ez(g) + 0.15 or (w.get("intent_km") or 0) > (g.get("intent_km") or 0) + 0.5:
+                    fails.append(f"mid-base at 5: week {st} easy {_ez(w)} / intent {w.get('intent_km')} past "
+                                 f"uncapped {_ez(g)} / {g.get('intent_km')}")
+                    break
+            u, c = _bw("away-week", None, "2026-06-30"), _bw("away-week", "3", "2026-06-30")       # (v)
+            if (c.get("2026-07-06") or {}).get("intent_km") != (u.get("2026-07-06") or {}).get("intent_km"):
+                fails.append(f"away week at 3 runs: intent {(c.get('2026-07-06') or {}).get('intent_km')}, "
+                             f"uncapped {(u.get('2026-07-06') or {}).get('intent_km')}")
+            c = _bw("multi-a-chain", "4")                                                            # (w)
+            _g = S.json.loads((GOLDEN_DIR / "multi-a-chain.json").read_text(encoding="utf-8"))
+            _gu = {w["start"]: w for w in _max_runs_weeks(_g)}
+            if (c.get("2026-09-14") or {}).get("intent_km") != (_gu.get("2026-09-14") or {}).get("intent_km"):
+                fails.append(f"two-A chain at 4: recovery week intent {(c.get('2026-09-14') or {}).get('intent_km')}, "
+                             f"uncapped {(_gu.get('2026-09-14') or {}).get('intent_km')}")
+
+            def _b10(db, today):                                                               # (x)
+                db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) VALUES "
+                           "('10k','Fixture 10k','2026-07-19','45:00','B','upcoming','2026-01-01T00:00:00+00:00')")
+            c = _bw("mid-base", "3", extra=_b10)
+            if not ((c.get("2026-07-13") or {}).get("cap_held") and (c.get("2026-07-13") or {}).get("rest_shed_km")):
+                fails.append("a race on the long-run day at 3 runs: the week lost its chip")
+            u, c = _bw("cold-start", None), _bw("cold-start", "3")                                 # (y)
+            _q = lambda w: sorted({r.get("kind") for r in _rk(w)} - {"easy", "long", "race"})
+            if _q(c.get("2026-09-07")) != _q(u.get("2026-09-07")):
+                fails.append(f"cold-start at 3: 7 Sep quality {_q(c.get('2026-09-07'))}, uncapped {_q(u.get('2026-09-07'))}")
+        finally:
+            GOLDEN_TODAY = _gt2
+        E.set_max_runs("4")
+        # (q)
+        if E._cap() != 4 or E._SHADOW.get() is not None or E._SHADOW_REC.get() is not None or E._CAP_LIFTED.get():
+            fails.append("shadow state outlived the plan")
+        # (e)
+        E.set_max_runs("3")
+        wk = next(w for w in S.base_shape(4, 55) if w.get("runs") == 5 and not S._is_down(w.get("intent")))
+        zones = {"easy_top": 430, "easy": 460, "marathon": 360, "threshold": 330, "interval": 300}
+        for tr in (250.0, 600.0):
+            ss, _ = S._distribute_week(wk, S._date("2026-08-03"), tr, 430, zones, long_km_cap=20.0)
+            n = len([x for x in ss if (x.get("km") or 0) > 0])
+            if n > 3:
+                fails.append(f"_distribute_week at {tr} TRIMP laid {n} runs at a ceiling of 3")
+        # (r)
+        _w10 = dict(wk, race_type="10k", runs_uncapped=5, runs=3)
+        ss, dt = S._distribute_week(_w10, S._date("2026-08-03"), 900.0, 430, None)
+        _tot = round((900.0 - sum(dt.values())) / (430 / 60.0 * E.EASY_TRIMP_PER_MIN), 1)
+        _lim, _rst = ss[-1].get("limit_shed_km") or 0.0, ss[-1].get("rest_shed_km") or 0.0
+        got["split@3"] = {"limit": _lim, "cap": _rst, "shed": _tot}
+        if not (_lim and _rst and ss[-1].get("cap_held")) or abs(_lim + _rst - _tot) > 0.25:
+            fails.append(f"caution 10 km week at 3 runs: chips {got['split@3']} (want both, adding up to the shed)")
+    except Exception as e:
+        fails.append(f"raised {type(e).__name__}: {e}")
+    finally:
+        E.set_max_runs(prev)
+    return _st("det", "max-runs",
+               "a ceiling of 3 to 6 runs a week: never more runs, the long run the longest, an easy run beside "
+               "it, the rest shed and flagged, the runs already done counted, a race on a rest day paid for",
+               passed=not fails, expect="every limb holds", got={"failures": fails or "none", **got})
+
+
 def _stc_durability_builds():
     """SH-94 — durability_builds: the build-vs-build read behind the durability card's chart/table.
     Hand-computed fixture: three past marathon races (two sharing 2024 → 'Sep 2024'/'Dec 2024' labels,
@@ -25564,13 +25989,20 @@ def _pinned_engine_globals():
     `E.set_day_preferences` — so a saved preference on the DB under test (the live DB carries
     `set:rest_day_rank = fri,mon,wed`) polices every layout det the same code path polices the athlete's real
     plan with, and the seed DB's dets go red or green depending on whose database they happen to run
-    against. Pinned to the unset pair for the run; the athlete's own setting goes back after."""
+    against. Pinned to the unset pair for the run; the athlete's own setting goes back after.
+    SH-142 — the runs-a-week ceiling is the same class (`set_max_runs`, from the DB or `SH_MAX_RUNS`):
+    an athlete who saves a ceiling ran every golden and layout det under it (second-model refutation:
+    `SH_MAX_RUNS=4` turned det/golden-plans red on six scenarios). Pinned to no ceiling the same way;
+    a det that wants one sets it and restores it."""
     saved = E.day_preferences()
+    saved_cap = E.max_runs()
     E.set_day_preferences(None, None)
+    E.set_max_runs(None)
     try:
         yield
     finally:
         E._DAY_PREF = saved          # restore the parsed pair as-is
+        E._MAX_RUNS = saved_cap
 
 
 def _stc_battery_hermetic():
@@ -25580,18 +26012,25 @@ def _stc_battery_hermetic():
     greps the runner's own source for the call site."""
     from pathlib import Path
     E.set_day_preferences("sat", "fri,mon")
+    _cap0 = E.max_runs()
+    E.set_max_runs("4")
     try:
         with _pinned_engine_globals():
             inside = E.day_preferences()
+            inside_cap = E.max_runs()
         after = E.day_preferences()
+        after_cap = E.max_runs()
     finally:
         E._DAY_PREF = (None, ())
+        E._MAX_RUNS = _cap0
     want_after = (E._parse_day("sat"), E._parse_day_rank("fri,mon"))
     bad = []
     if inside != (None, ()):
         bad.append(f"inside the pin: {inside!r}, want (None, ())")
     if after != want_after:
         bad.append(f"after the pin: {after!r}, want {want_after!r}")
+    if inside_cap is not None or after_cap != 4:              # SH-142
+        bad.append(f"runs-a-week ceiling: {inside_cap!r} inside the pin (want None), {after_cap!r} after (want 4)")
     # anchored at column 0 — this det's OWN source names both defs too, and it is defined earlier
     # in the file than either, so an unanchored find() would match itself, not the runner.
     src = Path(__file__).read_text(encoding="utf-8")
@@ -25683,7 +26122,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_seed_anchor(), lambda: _stc_seed_resync(),
                  lambda: _stc_today_actual(),
                  lambda: _stc_frequency_met(),
-                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_race_tags(), lambda: _stc_worked_example(),
+                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_race_tags(), lambda: _stc_max_runs(), lambda: _stc_worked_example(),
                  lambda: _stc_diff_load_fingerprint(), lambda: _stc_cross_phase_freeze(),
                  lambda: _stc_cross_phase_freeze_integration(),
                  lambda: _stc_feasibility_floor(),

@@ -59,8 +59,8 @@ everything.
   says legs good, the week is offered as a level week instead. You confirm it until the engine's own
   ledger earns it the right to decide alone. Readiness is a bounded permission: it can cancel a brake,
   never add load.
-- **The shape of your week.** A long-run day, a ranked list of rest days, and away days (a flight, a
-  family day) that re-lay the week around the gap instead of cramming it.
+- **The shape of your week.** A long-run day, a ranked list of rest days, the most runs you can do in a
+  week, and away days (a flight, a family day) that re-lay the week around the gap instead of cramming it.
 - **Plan drift.** Distance, effort, CTL and race-outcome charts comparing your founding road to where it
   stands now, with a verdict.
 - **Track record.** The engine keeps score on itself: every 28-day fitness forecast is scored against
@@ -221,6 +221,7 @@ demo reseed per ten seconds across all visitors (see *Configuration*).
 | `SH_SEED_OBJECTIVE` | seed a first race on a fresh DB (`label\|date\|type\|target\|priority`) |
 | `SH_ATHLETE_AGE` / `SH_MANUAL_LTHR` | age in years; a field-tested lactate-threshold HR (Settings overrides both) |
 | `SH_LONG_RUN_DAY` / `SH_REST_DAY_RANK` | the shape of the week: one weekday, and a ranked list of rest days (`fri,mon,wed`); Settings overrides |
+| `SH_MAX_RUNS` | the most runs a week, `3` to `6`; empty = the plan chooses; Settings overrides |
 | `SH_TAPER_WEEKS` | taper length before an A-race: `2` or `3` weeks; empty = automatic (3 on a road of 16 weeks or more, else 2); Settings overrides |
 | `SH_HOUSE_URL` / `SH_HOUSE_NAME` | optional back-link in the header |
 | `SH_PRIVATE_URL` | public box: an optional "Log in" link to your private console |

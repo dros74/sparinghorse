@@ -85,6 +85,7 @@ from sh_engine import (
     RUN_MIN_KM, SESSION_EQ_STEP, SETTINGS_BY_KEY, SETTINGS_SPEC, SJ_MAX_GAP_MIN, SJ_PART_MIN_S,
     TAPER_BOTTOM, TAPER_LONG_FRAC, TAPER_SHARP_FRAC, TAPER_TOP, TAU_ATL, TAU_CTL,
     TRIMP_PER_MIN, WEEK_TRIMP_SEARCH_MAX, set_day_preferences, trimp_per_min,
+    MAX_RUNS_RANGE, set_max_runs, max_runs, _cap_runs,                     # SH-142
     V5K_VVO2MAX_FRAC, _actual_week_caps, _adj_directive, _adj_fingerprint, _adj_summary,
     _apply_adjustment, _athlete_age, _av_blocked_dates, _av_run_days, _build_long_mp,
     _parse_day,
@@ -1932,6 +1933,11 @@ def validate_setting(key, value):
         if not v.isdigit() or not (MANUAL_LTHR_RANGE[0] <= int(v) <= MANUAL_LTHR_RANGE[1]):
             return False, (f"a whole number {MANUAL_LTHR_RANGE[0]}–{MANUAL_LTHR_RANGE[1]} bpm "
                            "(or empty to derive from your runs)")
+    if key == "max_runs_per_week" and value.strip():                   # SH-142
+        lo, hi = MAX_RUNS_RANGE
+        _v = value.strip()
+        if not (_v.isascii() and _v.isdigit()) or not (lo <= int(_v) <= hi):   # "³".isdigit() is True
+            return False, f"a whole number of runs, {lo} to {hi} (or empty for no limit)"
     if key == "taper_weeks" and value.strip() and value.strip() not in ("2", "3"):
         return False, "2 or 3 weeks (or empty for automatic: 3 on a road of 16 weeks or more, else 2)"
     if key == "athlete_age" and value.strip():
@@ -1994,6 +2000,7 @@ def apply_settings_overrides(db):
     set_day_preferences(
         _resolve_setting(db, SETTINGS_BY_KEY["long_run_day"])[0],
         _resolve_setting(db, SETTINGS_BY_KEY["rest_day_rank"])[0])
+    set_max_runs(_resolve_setting(db, SETTINGS_BY_KEY["max_runs_per_week"])[0])   # SH-142
     # §TZ — the SAME zone owns the engine's calendar day, not just the nightly job's wall clock. This
     # is the authoritative apply: the import-time bootstrap only sees the env var, and the stored
     # setting overrides it. Applying it here also means a tz changed in the Settings window moves
@@ -8304,6 +8311,7 @@ _PV_SESSION = {"activity_id": True, "actual": {"km": True, "pace": True}, "compo
                # would make the public card unable to tell a tune-up from the goal race.
                "tune_up": True,
                "reps": _PV_REPS, "rest_gated": True, "rest_shed_km": True,
+               "cap_held": True,        # SH-142 — the same marker's reason: the runs-a-week ceiling
                "limit_shed_km": True,   # §LRDIST — the km the race's long-run limit held back (prescription)
                "runs": True, "strides": True, "trimp": True,
                # `unplanned` = a run on a day the plan places no session. It carries `km: None`
@@ -8357,6 +8365,7 @@ _PV_WEEK = {"adjusted": True, "clipped": True, "deload_forced": True, "deload_pu
             # reason the flag travels with the lighter km (§100): a number withheld from the box that
             # publishes what it explains is how the public view states something the private one doesn't.
             "rest_gated": True, "rest_shed_km": True,
+            "cap_held": True,   # SH-142 — the hold's reason: the athlete's ceiling on runs a week
             # §LRDIST — the same class on a Conservative week: the km the race's long-run limit held back
             # when the runs reached it (no day is added there). The card prints it beside the chip.
             "limit_shed_km": True,

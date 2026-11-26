@@ -2270,7 +2270,9 @@ function weekHtml(w,p,today){
                // would have chained a run streak, so the spacing held and the week is honestly lighter
                // §REST2 — …and how much it cost, when the engine can measure it. A boolean says the
                // spacing held; the km says what the week gave up for it, which is the number worth arguing with.
-               w.rest_gated?`<span class="wfz" title="Day-spacing guard: this week kept its run days instead of adding another — every open day would have chained too many running days in a row. The volume that won't fit on legal days is held back, not crammed into longer easy runs. Your rest days and the +10% long-run ceiling both stand.">held to rest days — spacing kept${w.rest_shed_km?' · −'+w.rest_shed_km+'km':''}</span>`:'',
+               w.rest_gated?(w.cap_held
+                 ?`<span class="wfz" title="Your most runs a week: this week is the week you would run without a limit, less the runs the limit removes. Their volume is held back, not crammed into longer runs: no run here is longer than it would be without the limit.">held to your runs a week${w.rest_shed_km?' · −'+String(+Number(U.d(w.rest_shed_km)).toFixed(1))+' '+U.unit:''}</span>`
+                 :`<span class="wfz" title="Day-spacing guard: this week kept its run days instead of adding another — every open day would have chained too many running days in a row. The volume that won't fit on legal days is held back, not crammed into longer easy runs. Your rest days and the +10% long-run ceiling both stand.">held to rest days — spacing kept${w.rest_shed_km?' · −'+w.rest_shed_km+'km':''}</span>`):'',
                // §LRDIST — a Conservative week whose runs reached the race's long-run limit: no day is
                // added there, so what does not fit is held back, and the chip says how much
                w.limit_shed_km?(()=>{const d=String(+Number(U.d(w.limit_shed_km)).toFixed(1));return `<span class="wfz" title="Long-run limit: this week's runs reached the long-run limit of the race it builds toward, or the long run its share of the week. The Conservative plan adds no run day to make room, so the ${d} ${U.unit} that do not fit are held back: the week is lighter, not denser.">runs at the long-run limit · −${d} ${U.unit}</span>`;})():'',
@@ -3945,7 +3947,7 @@ if(_hform) _hform.addEventListener("submit", async e=>{
 // posts only the changed fields inside it and any key pasted into it, so a Save on Athlete never
 // touches Connections. A setting the app adds later lands on Athlete until this table names its tab.
 const SETTINGS_TABS = {
-  athlete: ["athlete_age","manual_lthr","units","long_run_day","rest_day_rank","taper_weeks"],
+  athlete: ["athlete_age","manual_lthr","units","long_run_day","rest_day_rank","max_runs_per_week","taper_weeks"],
   console: ["house_url","house_name","private_url"]
 };
 function settingField(s){

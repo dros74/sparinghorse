@@ -1002,6 +1002,22 @@ system, links, backup and export). The blocks:
   is harmless. And the plan will not overrule you to keep its usual spacing: if you ask to rest
   Saturday and Sunday, you get a five-day run streak, because that is what you asked for — it only
   declines to make a week *denser* than your own choice already makes it.
+- **Most runs a week** — the most runs you can do in a week: `3`, `4`, `5` or `6`. Leave it empty and the
+  plan chooses, from 3 in the re-base up to 5 or 6 in the build. With a number set the plan never lays
+  more runs than that, and the runs you have already done this week count towards it: two runs by
+  Wednesday at a limit of 3 leaves one, the long run. A race on a day the plan rested is a run too, so
+  the week gives back its shortest easy run to make room for it, or, when only one easy run is left, its
+  quality session (the race is that week's hard effort). The long run is never the one given back.
+  Fewer runs carry less load, so expect less weekly volume than without a limit. The plan does not
+  squeeze a week's volume into fewer, bigger days. With a limit set it works out your road twice, once
+  without the limit, and each week at your limit is that week less the runs the limit removes: the same
+  long run, the same quality sessions, easy runs no longer than that week's longest, and the removed
+  runs' load left out. Your long run keeps the progression it would have without a limit. The week card
+  says how much was left out: *held to your runs a week · −N km*, the days ahead a limit drops once you
+  have run your number of times included. A week at your limit always keeps at least one easy run beside
+  the long run, so on 3 runs a week it carries one mid-week quality session, not two. A limit of 5 or 6
+  changes little: it stops the plan adding a sixth day when a week would need one. Working the plan out
+  twice makes generating it take about twice as long.
 - **Taper length (weeks)** — how many weeks before an A-race the plan tapers, counting the race week. Leave
   it empty for the automatic rule: 3 weeks when the road to the race spans 16 weeks or more, otherwise 2.
   Set **2** or **3** to choose. A choice moves weeks between the Peak and the Taper only: the Base, the Build

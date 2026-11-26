@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.96.0] - 2026-11-26
+
+### Added
+
+- **A limit on how many runs you do a week.** Settings → Athlete → *Most runs a week*: `3`, `4`, `5` or `6`
+  (empty = no limit, the plan chooses as before). The plan never lays more runs than that, and the runs you
+  have already done this week count towards it. A race on a day the plan rested is a run too: the week
+  gives back its shortest easy run to make room, or its quality session when only one easy run is left,
+  never the long run. A week at your limit is the week you would get without one, less the runs the limit
+  removes: the same long run and quality sessions, easy runs no longer than that week's longest, and the
+  removed runs' load left out, with the week card saying how much ("held to your runs a week · −N km").
+  To know that week, the plan is worked out twice when a limit is set, once without it, so your long run
+  keeps the progression it would have without a limit. A week at your limit keeps an easy run beside the
+  long run, so 3 runs a week carry one mid-week quality session, not two. Expect less weekly volume: on
+  the test plans about 30% less at 3 runs and 10 to 15% less at 4; a limit of 5 changes little.
+  With no limit set, every plan is unchanged. The idea comes from Andrel666's fork
+  ([PR #2](https://github.com/Andrel666/sparinghorse/pull/2)).
+
 ## [0.95.0] - 2026-11-25
 
 ### Added
