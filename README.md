@@ -361,10 +361,14 @@ build and peak also carries a threshold run: a continuous block at threshold pac
 week's freshest easy day (Thursday on most layouts) with ten easy minutes before it and easy running
 after. It replaces that day's easy running at the same training load, so the rest of the week is
 unchanged, and it is sized to what the polarized floor of easy running allows. The last quality week
-before the taper does not carry it. Marathon-pace work grows through
-the build (SSmax plus near-race-pace economy), and the peak pivots to resilience: the long run's
-marathon-pace segment extends week over week at constant speed, longer, not faster. The conservative
-regime keeps its gentler classic mix; only the tags show there.
+before the taper does not carry it. On 10 km and 5 km plans the weeks without that run carry cruise
+intervals on the same day instead: 8-minute repetitions at threshold pace with 2-minute easy jogs, and a
+plain easy long run. The conservative regime lays cruise intervals in every 10 km and 5 km quality week.
+Half-marathon long runs finish at half-marathon pace, by pace, capped at the smaller of 10 % of the week's
+planned kilometres, converted to minutes at that pace, and 35 minutes. Marathon-pace work grows through
+the build (SSmax plus near-race-pace economy), and the peak pivots to resilience: the long run's marathon-pace segment extends
+week over week at constant speed, longer, not faster. The conservative regime otherwise keeps its gentler
+classic mix; only the tags show there.
 
 > **Scientific basis.** The safety model is informed by John Davis
 > ([*Marathon Excellence for Everyone*](https://runningwritings.com)) and builds on primary work by

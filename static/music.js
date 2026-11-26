@@ -13,8 +13,8 @@
   // a transport failure (offline, server down) is a d.ok:false the caller already knows how to show.
   async function getJ(url){ const r = await fetch(url, {credentials:"same-origin"}); if(r.status===401){ location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search); return new Promise(()=>{}); } const d = await r.json().catch(()=>null); if(!r.ok && d && d.error) throw new Error(d.error); return d; }
   async function postJ(url, body){ let r; try{ r = await fetch(url, {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body||{})}); }catch(e){ return {ok:false, error: (typeof navigator !== "undefined" && navigator.onLine === false) ? "offline — the request did not leave the browser" : "no answer from the server — try again"}; } if(r.status===401){ location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search); return new Promise(()=>{}); } let d = await r.json().catch(()=>({})); if(!r.ok && !d.ok) d.ok = false; return d; }
-  const ZONE = {easy:"Easy", lt1:"Aerobic threshold", marathon:"Marathon", threshold:"Threshold", interval:"Interval"};
-  const KIND = {easy:"Easy", long:"Long run", long_mp:"Long run + MP", tempo:"Tempo", interval:"Intervals",
+  const ZONE = {easy:"Easy", lt1:"Aerobic threshold", marathon:"Marathon", half:"Half marathon", threshold:"Threshold", interval:"Interval"};
+  const KIND = {easy:"Easy", long:"Long run", long_mp:"Long run + MP", long_hm:"Long run + HM", tempo:"Tempo", interval:"Intervals",
                 progression:"Progression", race_pace:"Race pace", race:"Race", strides:"Strides"};
   const SRC = {neighbours:"similar listeners", cf:"collaborative picks", weekly:"weekly exploration", radio:"LB radio"};
   const fmtDate = iso => { const d = new Date(iso + "T12:00:00"); return d.toLocaleDateString(undefined, {weekday:"short", day:"numeric", month:"short"}); };

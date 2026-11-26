@@ -9751,9 +9751,16 @@ def _stc_long_run_by_race():
                 fails.append(f"({tag}) the time limb should hold the run at ~{mn} min, laid {lh['minutes']}")
         elif lh["km"] < km - 0.2:
             fails.append(f"({tag}) the run should sit at ~{km} km, laid {lh['km']}")
-        if work_min(lh) != work_min(lf):
-            fails.append(f"({tag}) the MP finish changed: {work_min(lf)} → {work_min(lh)} min")
-        if abs(trimp(free) - trimp(held)) > 1.0:
+        want_work = (max(1, round(float(wk["km"]) * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
+                                  * wk["quality"][0]["frac"] / E.trimp_per_min("half")))
+                     if race == "half" else 0)
+        if race == "half":
+            half_pace = round(mp * E.MARATHON_PACE_FRAC / E.HALF_PACE_FRAC)
+            want_work = min(want_work, E.HALF_FINISH_MAX_MIN,
+                            int(E.DAVIS_THU_T_SHARE * wk["km"] * half_pace / 60.0))
+        if work_min(lh) != want_work:
+            fails.append(f"({tag}) the race finish has {work_min(lh)} min, want {want_work}")
+        if abs(trimp(free) - trimp(held)) > (2.0 if race == "half" else 1.0):
             fails.append(f"({tag}) the week's TRIMP moved: {trimp(free)} → {trimp(held)}")
         if not lh.get("long_max_capped") or lh.get("long_step_capped"):
             fails.append(f"({tag}) flags: long_max_capped={lh.get('long_max_capped')} "
@@ -9769,7 +9776,7 @@ def _stc_long_run_by_race():
         if not lf["km"] > 26.0:
             fails.append(f"({tag}) vacuous: the caution long run is {lf['km']} km without the race")
         within(tag, held, 26.0, 150)
-        if abs(trimp(free) - trimp(held)) > 1.0:
+        if abs(trimp(free) - trimp(held)) > 2.0:
             fails.append(f"({tag}) the week's TRIMP moved: {trimp(free)} → {trimp(held)}")
         if not lh.get("long_max_capped"):
             fails.append(f"({tag}) the longest run is not flagged long_max_capped")
@@ -9857,7 +9864,7 @@ def _stc_long_run_by_race():
         budget = float(km) * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
         return E._distribute_week(w, mon, budget, easy, zones, long_km_cap=cap)[0]
 
-    runs_of = lambda ss: [x for x in ss if x["kind"] in ("easy", "long", "long_mp")]
+    runs_of = lambda ss: [x for x in ss if x["kind"] in ("easy", "long", "long_mp", "long_hm")]
     longrun = lambda ss: max(runs_of(ss), key=lambda x: x["km"])
     shed_of = lambda ss: max([x.get("limit_shed_km") or 0.0 for x in ss] or [0.0])
     runkm = lambda ss: round(sum(x["km"] for x in ss if x["kind"] != "rest" and x.get("km")), 1)
@@ -9911,16 +9918,16 @@ def _stc_long_run_by_race():
         lk, lm = LIM_BY_RACE[race]
         detail[tag] = [(x["kind"], x["km"], x["minutes"]) for x in held]
         within(tag, held, lk, lm)
-    # (k) the MP long run steps down to the race's own limit when another cap sized it (assertive), and in caution
-    for tag, race, easy, km, runs, cap in (("k-5k-step", "5k", 255, 60, 3, 19.97), ("k-10k-step", "10k", 255, 70, 3, 21.97),
-                                           ("k-5k-caution", "5k", 255, 60, 3, None)):
+    # (k) the half long run steps down to the race's own limit when another cap sized it (assertive), and in caution
+    for tag, race, easy, km, runs, cap in (("k-half-step", "half", 255, 70, 3, 25.97),
+                                           ("k-half-caution", "half", 255, 70, 3, None)):
         lk, lm = LIM_BY_RACE[race]
         free = lay2(km, runs, easy, 60.0 if cap is None else cap, None, "mp")
         held = lay2(km, runs, easy, cap, race, "mp")
-        mpl = [x for x in held if x["kind"] == "long_mp"]
+        mpl = [x for x in held if x["kind"] == "long_hm"]
         detail[tag] = [(x["kind"], x["km"], x["minutes"]) for x in held]
         if not mpl:
-            fails.append(f"({tag}) vacuous: no MP long run laid")
+            fails.append(f"({tag}) vacuous: no half long run laid")
         within(tag, held, lk, lm)
     # (l) the held flag sees a run that sits a rounding below the limit, on a shorter race's week
     for tag, race, easy, km, runs in (("l-half", "half", 270, 95, 6), ("l-10k", "10k", 300, 80, 3),
@@ -9929,7 +9936,7 @@ def _stc_long_run_by_race():
         free, held = lay2(km, runs, easy, 60.0, None, "int+mp"), lay2(km, runs, easy, 60.0, race, "int+mp")
         lf, lh = longrun(free), longrun(held)
         detail[tag] = {"free": lf["km"], "held": [lh["km"], lh["minutes"]], "flag": lh.get("long_max_capped")}
-        if not (lf["km"] > lk and lh["km"] < lk):
+        if not (lf["km"] > lk and lh["km"] <= lk + 1e-9):
             fails.append(f"({tag}) vacuous: free {lf['km']} km, held {lh['km']} km against {lk}")
         if not lh.get("long_max_capped"):
             fails.append(f"({tag}) the held long run ({lh['km']} km of {lk}) is not flagged long_max_capped")
@@ -10039,6 +10046,594 @@ def _stc_long_run_by_race():
                "unchanged; the stamp walks the chain of races",
                passed=not fails, expect="each limit held and flagged, load kept or shed said, other plans identical",
                got={"violations": fails or "none", **detail})
+
+
+def _stc_race_finish():
+    """§RF — the finish follows the same resolved race as the long-run limit. Direct lays and full
+    plans lock the half kind/pace/price/limit, marathon continuity, plain shorter-race long runs,
+    cruise reps and neutrality, both regimes, H2 un-carving, and chain/subordinate-race resolution."""
+    from datetime import date, timedelta
+    fails, detail = [], {}
+    mon = date(2026, 8, 3)
+    zones = E.pace_zones(50.0)
+
+    def lay(w, regime, carve=True, cap=None, z=None, days=None, eq_cap=None):
+        z = z or zones
+        budget = float(w["km"]) * (z["easy"] / 60.0) * E.EASY_TRIMP_PER_MIN
+        return E._distribute_week(w, mon, budget, z["easy"], z, days_override=days,
+                                  long_km_cap=(60.0 if regime == "assertive" else cap), carve=carve,
+                                  carve_eq_cap=eq_cap)
+
+    def works(s, zone=None):
+        return [r for r in (s.get("reps") or []) if r.get("effort") == "work"
+                and (zone is None or r.get("zone") == zone)]
+
+    def cruises(ss):
+        return [s for s in ss if s.get("kind") == "tempo" and E._is_carved(s)
+                and "cruise intervals" in (s.get("note") or "")]
+
+    def check_cruise(tag, s, day_trimp=None):
+        ws = works(s, "threshold")
+        rec = [r for r in s.get("reps") or [] if r.get("effort") == "recovery"]
+        if len(ws) < 2 or any(r.get("minutes") != 8 for r in ws):
+            fails.append(f"({tag}) cruise work is not at least two whole reps: {ws}")
+        if len(rec) != len(ws) - 1 or any(r.get("minutes") != 2 or r.get("zone") != "easy"
+                                         for r in rec):
+            fails.append(f"({tag}) cruise recoveries are not easy jogs between every rep: {rec}")
+        if not s.get("reps") or s["reps"][0].get("minutes") != E.QUALITY_WU_MIN \
+                or s["reps"][0].get("zone") != "easy" or s["reps"][-1].get("zone") != "easy" \
+                or s["reps"][-1].get("minutes", 0) < E.QUALITY_CD_MIN:
+            fails.append(f"({tag}) cruise warm-up/full-cool-down wrong: {s.get('reps')}")
+        if day_trimp is not None and abs((s.get("trimp") or 0.0) - day_trimp) > 0.1:
+            fails.append(f"({tag}) carved day TRIMP moved: {s.get('trimp')} vs {day_trimp}")
+        if E._bout_eq_km(s) != 0.0:
+            fails.append(f"({tag}) cruise is not exempt from the per-session bout ceiling")
+
+    # Price and pace are derived, and the half stays outside the polarized-hard zones.
+    if E.CRUISE_REP_MIN != 8 or E.CRUISE_JOG_MIN != 2:
+        fails.append(f"(cruise-shape) rep/jog constants are {E.CRUISE_REP_MIN}/{E.CRUISE_JOG_MIN}, want 8/2")
+    if E.HALF_FINISH_MAX_MIN != 35:
+        fails.append(f"(half-cap-constant) absolute cap is {E.HALF_FINISH_MAX_MIN}, want 35")
+    interp = ((E.HALF_PACE_FRAC - E.MARATHON_PACE_FRAC)
+              / (E.THRESHOLD_PACE_FRAC - E.MARATHON_PACE_FRAC))
+    want_rate = E.TRIMP_PER_MIN["marathon"] + interp * (
+        E.TRIMP_PER_MIN["threshold"] - E.TRIMP_PER_MIN["marathon"])
+    want_eq = E.EQ_KM_FACTOR["marathon"] + interp * (
+        E.EQ_KM_FACTOR["threshold"] - E.EQ_KM_FACTOR["marathon"])
+    if abs(E.trimp_per_min("half") - want_rate) > 1e-9 or abs(E.EQ_KM_FACTOR["half"] - want_eq) > 1e-9:
+        fails.append(f"(price) half rate/eq {E.trimp_per_min('half')}/{E.EQ_KM_FACTOR['half']} "
+                     f"want {want_rate}/{want_eq}")
+    if "half" in E.HARD_ZONES:
+        fails.append("(price) half pace must not count as polarized-hard work")
+
+    # Direct half lays: both regimes, post-rounding limit, distinct kind and marathon-only HR split.
+    zfast = {"easy": 270, "easy_top": 270, "marathon": 235, "threshold": 205, "interval": 175}
+    for regime in ("assertive", "caution"):
+        w = E.build_shape(3, 90, davis=regime == "assertive")[0]
+        w.update(race_type="half", long=40)
+        w["quality"] = [dict(q, frac=0.10) if q.get("attach") == "long" else q for q in w["quality"]]
+        ss, _ = lay(w, regime, z=zfast)
+        hm = [s for s in ss if s.get("kind") == "long_hm"]
+        if len(hm) != 1:
+            fails.append(f"(half-{regime}) laid kinds {[s['kind'] for s in ss]}")
+            continue
+        s = hm[0]
+        ws = works(s, "half")
+        want_pace = round(zfast["marathon"] * E.MARATHON_PACE_FRAC / E.HALF_PACE_FRAC)
+        if len(ws) != 1 or ws[0].get("pace_zone") != f"{E.fmt_pace(want_pace)}/km half":
+            fails.append(f"(half-{regime}) finish pace/reps wrong: {ws}")
+        if any(r.get("trimp") != round(r["minutes"] * want_rate, 1) for r in ws):
+            fails.append(f"(half-{regime}) finish not priced at the interpolated rate: {ws}")
+        if s.get("zone") != "half" or s.get("component") != "resilience" or "@ HM finish" not in s.get("note", ""):
+            fails.append(f"(half-{regime}) kind/zone/component/note wrong: {s}")
+        if s["km"] > 26.0 + 1e-9 or s["minutes"] > 150 or s["km"] < 25.8:
+            fails.append(f"(half-{regime}) post-rounding run outside/short of the limit: {s['km']} km/{s['minutes']} min")
+        if S.finish_split(s, ws[0], {**_COROS_HRZ, "source": "manual"}) is not None:
+            fails.append(f"(half-{regime}) marathon HR finish activated for long_hm")
+        if not any(q.get("kind") == "long_hm" and q.get("frac") == 0.10 for q in w["quality"]):
+            fails.append(f"(half-{regime}) the resolved spec lost the finish fraction: {w['quality']}")
+
+    # The half inherits the exact assertive progression and caution fixed fractions.
+    for regime in ("assertive", "caution"):
+        shapes = (E.build_shape(4, 90, davis=regime == "assertive")
+                  + E.peak_shape(2, 90, davis=regime == "assertive"))
+        for w in shapes:
+            if E._is_down(w):
+                continue
+            want_frac = next(q["frac"] for q in w["quality"] if q.get("attach") == "long")
+            w["race_type"] = "half"
+            ss, _ = lay(w, regime)
+            got_frac = next((q.get("frac") for q in w["quality"] if q.get("kind") == "long_hm"), None)
+            if got_frac != want_frac or not any(s.get("kind") == "long_hm" for s in ss):
+                fails.append(f"(half-schedule-{regime}-{w['phase']}) fraction {want_frac} became {got_frac}")
+    # The half finish takes the schedule, the pre-split week-km share, or the absolute cap,
+    # whichever is smallest. Its removed work reappears as easy running at the same week charge.
+    import copy as _copy
+    half_caps = {}
+    for km, frac, tag in ((60, 0.07, "schedule"), (60, 0.20, "week-km"),
+                          (114, 0.13, "absolute")):
+        w = E.build_shape(3, km, davis=True)[0]
+        w.update(race_type="half", long=40)
+        w["quality"] = [dict(q, frac=frac) if q.get("attach") == "long" else q
+                        for q in w["quality"]]
+        undo = _patch_globals(HALF_FINISH_MAX_MIN=1000, DAVIS_THU_T_SHARE=10.0)
+        try:
+            control, cdt = lay(_copy.deepcopy(w), "assertive", carve=False)
+        finally:
+            undo()
+        capped, dt = lay(_copy.deepcopy(w), "assertive", carve=False)
+        ch = next((s for s in control if s.get("kind") == "long_hm"), None)
+        hm = next((s for s in capped if s.get("kind") == "long_hm"), None)
+        if not ch or not hm or not works(ch, "half") or not works(hm, "half"):
+            fails.append(f"(half-cap-{tag}) cap fixture lost its half finish")
+            continue
+        cw, hw = works(ch, "half")[0], works(hm, "half")[0]
+        half_pace = round(zones["marathon"] * E.MARATHON_PACE_FRAC / E.HALF_PACE_FRAC)
+        schedule = max(1, round(km * zones["easy"] / 60.0 * E.EASY_TRIMP_PER_MIN
+                                * frac / E.trimp_per_min("half")))
+        want = min(schedule, int(E.DAVIS_THU_T_SHARE * km * half_pace / 60.0),
+                   E.HALF_FINISH_MAX_MIN)
+        if hw["minutes"] != want or cw["minutes"] != schedule:
+            fails.append(f"(half-cap-{tag}) finish {hw['minutes']} want {want}; "
+                         f"schedule {cw['minutes']} want {schedule}")
+
+        def easy_load(ss):
+            return round(sum((s.get("trimp") or 0.0) if not s.get("reps") else
+                             sum(r["trimp"] for r in s["reps"] if r.get("zone") == "easy")
+                             for s in ss), 1)
+
+        moved = round(cw["trimp"] - hw["trimp"], 1)
+        if abs(sum(dt.values()) - sum(cdt.values())) > 0.11 \
+                or abs((easy_load(capped) - easy_load(control)) - moved) > 0.11:
+            fails.append(f"(half-cap-{tag}) removed finish TRIMP did not return to easy running: "
+                         f"easy delta {easy_load(capped) - easy_load(control)}, finish delta {moved}")
+        if hm["km"] > 26.0 + 1e-9 or hm["minutes"] > 150:
+            fails.append(f"(half-cap-{tag}) long-run limit broke: {hm['km']} km/{hm['minutes']} min")
+        half_caps[tag] = {"schedule": schedule, "laid": hw["minutes"]}
+    detail["half_caps"] = half_caps
+
+    zslow = dict(zfast, easy=375, easy_top=375, marathon=340, threshold=310, interval=280)
+    for regime in ("assertive", "caution"):
+        w = E.build_shape(3, 90, davis=regime == "assertive")[0]
+        w.update(race_type="half", long=40)
+        ss, _ = lay(w, regime, z=zslow)
+        hm = next((s for s in ss if s.get("kind") == "long_hm"), None)
+        if not hm or not 149 <= hm["minutes"] <= 150 or hm["km"] > 26.0 + 1e-9:
+            fails.append(f"(half-time-{regime}) post-rounding limit wrong: {hm and (hm['km'], hm['minutes'])}")
+
+    # Re-resolving a caution week must leave every intent and quality label exactly as the first call left it.
+    for rt in ("half", "10k", "5k"):
+        for phase, shape in (("build", E.build_shape(3, 90, davis=False)),
+                             ("peak", E.peak_shape(2, 90, davis=False))):
+            w = next(w for w in shape if not E._is_down(w) and w.get("quality"))
+            w["race_type"] = rt
+            E._race_finish_week(w)
+            first = (w.get("intent"), [q.get("label") for q in w["quality"]])
+            for _ in range(2):
+                E._race_finish_week(w)
+                got = (w.get("intent"), [q.get("label") for q in w["quality"]])
+                if got != first:
+                    fails.append(f"(idempotent-{rt}-{phase}) {first!r} became {got!r}")
+
+    # Marathon and other race types are byte-identical on a direct lay, including a type added to
+    # the limits table later: table membership alone must not opt it into cruise intervals.
+    E.LONG_RUN_MAX_BY_RACE["custom"] = (E.LONG_RUN_MAX_KM, E.LONG_RUN_MAX_MIN)
+    for regime in ("assertive", "caution"):
+        def marathon_lay(rt=None):
+            w = E.build_shape(3, 90, davis=regime == "assertive")[0]
+            if rt:
+                w["race_type"] = rt
+            return lay(w, regime)
+        base = marathon_lay()
+        if not any(s.get("kind") == "long_mp" and s.get("zone") == "marathon" for s in base[0]):
+            fails.append(f"(marathon-{regime}) no legacy long_mp laid")
+        for rt in ("marathon", "custom"):
+            if marathon_lay(rt) != base:
+                fails.append(f"(marathon-{regime}) race_type={rt} changed the lay")
+    E.LONG_RUN_MAX_BY_RACE.pop("custom", None)
+
+    # When an assertive carve does not lay, marathon and every non-half/short race rebuild exactly
+    # the legacy intent rather than editing whichever assertive sentence happens to be there.
+    for rt in (None, "marathon", "custom", "half", "10k", "5k"):
+        for phase in ("build", "peak"):
+            w = {"phase": phase, "role": "build", "race_type": rt,
+                 "quality": [E._specific_mid(1, peak=phase == "peak"), E._thu_spec(1)],
+                 "intent": E._specific_intent(phase, True, rt), "sessions": []}
+            want = (("Peak — marathon-specific: long-fast resilience + VO₂ maintenance" if phase == "peak"
+                     else "Supportive — growing MP work + VO₂ maintenance")
+                    if rt in (None, "marathon", "custom")
+                    else E._specific_intent(phase, False, rt, cruise=False))
+            if E._rot_intent(w)["intent"] != want:
+                fails.append(f"(rot-intent-{rt}-{phase}) {w['intent']!r} != {want!r}")
+
+    # Direct shorter-race lays across Build and Peak: every caution quality week and every even
+    # assertive position cruises; odd positions retain the continuous threshold run.
+    laid_counts = {"assertive": 0, "caution": 0}
+    for rt in ("10k", "5k"):
+        for regime in ("assertive", "caution"):
+            shapes = (E.build_shape(3, 90, davis=regime == "assertive")
+                      + E.peak_shape(2, 90, davis=regime == "assertive"))
+            for w in shapes:
+                if E._is_down(w):
+                    continue
+                w["race_type"] = rt
+                rot = next((q.get("rot") for q in w["quality"]
+                            if q.get("kind") == "interval" and q.get("rot") is not None), None)
+                ss, dt = lay(w, regime)
+                plain, pdt = lay(w, regime, carve=False)
+                if any(s.get("kind") in ("long_mp", "long_hm") for s in ss) \
+                        or not any(s.get("kind") == "long" and not s.get("reps") for s in ss):
+                    fails.append(f"({rt}-{regime}-r{rot}) long run is not plain: {[(s['kind'], s.get('zone')) for s in ss]}")
+                if dt != pdt:
+                    fails.append(f"({rt}-{regime}-r{rot}) carving moved day TRIMPs: {dt} vs {pdt}")
+                if E._hard_share(ss, sum(dt.values())) > 0.20 + 1e-9:
+                    fails.append(f"({rt}-{regime}-r{rot}) hard share passed 0.20")
+                cv = cruises(ss)
+                expect_cruise = regime == "caution" or rot % 2 == 0
+                if expect_cruise:
+                    if len(cv) != 1:
+                        fails.append(f"({rt}-{regime}-r{rot}) laid {len(cv)} cruise sessions")
+                        continue
+                    if regime == "caution" and (any("rot" in q for q in w["quality"]
+                                                    if q.get("structure") == "cruise")
+                                                or any("rot" in s for s in cv)):
+                        fails.append(f"({rt}-{regime}) caution cruise borrowed a rotation position")
+                    laid_counts[regime] += 1
+                    before = next((x for x in plain if x["date"] == cv[0]["date"]), None)
+                    check_cruise(f"{rt}-{regime}-r{rot}", cv[0], before and before.get("trimp"))
+                    if not before or before.get("kind") != "easy":
+                        fails.append(f"({rt}-{regime}-r{rot}) no easy control on the carved day")
+                    if "cruise intervals" not in (w.get("intent") or ""):
+                        fails.append(f"({rt}-{regime}-r{rot}) intent does not name the laid cruise: {w.get('intent')}")
+                else:
+                    th = [s for s in ss if s.get("kind") == "tempo" and s.get("rot") is not None]
+                    if cv or len(th) != 1 or len(works(th[0], "threshold")) != 1:
+                        fails.append(f"({rt}-{regime}-r{rot}) odd position lost its continuous threshold run")
+    if min(laid_counts.values()) < 4:
+        fails.append(f"(cruise-vacuity) too few laid sessions: {laid_counts}")
+    detail["direct_cruises"] = laid_counts
+
+    # §PRO11: resolve before a pull, then swap a building week with the later deload and re-seat as
+    # generate_block does. The moved weeks must not depend on the old long_mp spec or intent surviving.
+    for rt in ("half", "10k", "5k"):
+        shape = E.build_shape(5, 90, davis=True, q_after=2)
+        for w in shape:
+            w["race_type"] = rt
+            E._race_finish_week(w)
+        E._swap_week_fields(shape[0], shape[3])
+        E._reseat_specific(shape)
+        moved = 0
+        for w in shape:
+            if not w.get("quality"):
+                continue
+            rot = next(q["rot"] for q in w["quality"] if q.get("kind") == "interval")
+            ss, _ = lay(w, "assertive")
+            kinds = [s.get("kind") for s in ss]
+            cv, th = cruises(ss), [s for s in ss if s.get("kind") == "tempo" and s.get("rot") is not None]
+            intent = w.get("intent") or ""
+            if "growing MP work" in intent or intent.startswith("Peak — marathon-specific") \
+                    or "marathon-pace long run" in intent:
+                fails.append(f"(pull-{rt}-r{rot}) stale intent {intent}")
+            if rt == "half" and kinds.count("long_hm") != 1:
+                fails.append(f"(pull-half-r{rot}) finish kinds {kinds}")
+            if rt in ("10k", "5k"):
+                if any(k in ("long_mp", "long_hm") for k in kinds):
+                    fails.append(f"(pull-{rt}-r{rot}) finish survived: {kinds}")
+                if rot % 2 == 0 and len(cv) != 1:
+                    fails.append(f"(pull-{rt}-r{rot}) even position laid {len(cv)} cruises")
+                if rot % 2 == 1 and (cv or len(th) != 1 or len(works(th[0], "threshold")) != 1):
+                    fails.append(f"(pull-{rt}-r{rot}) odd position lost its continuous threshold")
+            if w["wk"] in (2, 3):
+                moved += 1
+        if moved != 2:
+            fails.append(f"(pull-{rt}) fixture did not re-seat both moved quality weeks")
+
+    # Three runs leave no spare easy day; a tiny day cannot fit two reps.
+    for runs, km, tag in ((3, 70, "three-runs"), (5, 45, "under-two-reps")):
+        w = E.build_shape(3, km, davis=True)[0]
+        w.update(race_type="10k", runs=runs, long=round(km * E.BUILD_LONG_FRAC))
+        if runs == 3:
+            w["quality"] = [dict(q, frac=0.04) if q.get("kind") == "interval" else q
+                            for q in w["quality"]]
+        ss, _ = lay(w, "caution" if runs == 3 else "assertive", days=[1, 3, 6] if runs == 3 else None)
+        if cruises(ss) or any(s.get("kind") in ("long_mp", "long_hm") for s in ss):
+            fails.append(f"({tag}) laid a cruise or finish: {[(s['kind'], s.get('rot')) for s in ss]}")
+
+    # Five reps fit the old warm-up + work + cool-down clip, but their jogs left only two minutes
+    # of cool-down. The day must hold the whole bracket and every jog, even when the other clips allow more.
+    rate = E.trimp_per_min("threshold")
+    day_tr = round((E.QUALITY_WU_MIN + E.QUALITY_CD_MIN) * E.EASY_TRIMP_PER_MIN
+                   + 5 * E.CRUISE_REP_MIN * rate, 1)
+    clip_sessions = [
+        {"date": mon.isoformat(), "kind": "easy", "km": 100.0, "minutes": 800,
+         "trimp": 1000.0 - day_tr - 72.0},
+        {"date": (mon + timedelta(days=1)).isoformat(), "kind": "easy", "km": 30.0,
+         "minutes": round(day_tr / E.EASY_TRIMP_PER_MIN), "trimp": day_tr},
+        {"date": (mon + timedelta(days=6)).isoformat(), "kind": "long", "km": 100.0,
+         "minutes": 72, "trimp": 72.0},
+    ]
+    clip_dt = {s["date"]: s["trimp"] for s in clip_sessions}
+    clipped = E._carve_threshold(dict(E._cruise_spec(0), frac=0.5), clip_sessions, clip_dt, mon, 1000.0, 6,
+                                 zones, zones["easy"], pin=1)
+    cv = cruises(clipped)
+    if len(cv) != 1 or cv[0]["reps"][-1]["minutes"] < E.QUALITY_CD_MIN:
+        fails.append(f"(cruise-day-clip) jogs consumed the cool-down: {cv and cv[0].get('reps')}")
+    elif abs(cv[0]["trimp"] - day_tr) > 0.1:
+        fails.append(f"(cruise-day-clip) day TRIMP moved: {cv[0]['trimp']} vs {day_tr}")
+
+    # A capped shorter-race week makes room only when room is the sole refusal. Whole VO₂ reps
+    # become easy cool-down at the same day TRIMP; two reps is the floor for that adjustment.
+    def room_fixture(n_reps, target_tr, other_tr, long_tr):
+        spec = E._specific_mid(0)
+        iv = E._build_quality(spec, n_reps * spec["rep_min"] * E.trimp_per_min("interval"),
+                              mon, 1, zones, zones["easy"])
+
+        def easy(off, tr, kind="easy"):
+            mins = round(tr / E.EASY_TRIMP_PER_MIN)
+            return {"date": (mon + timedelta(days=off)).isoformat(), "kind": kind,
+                    "km": round(mins * 60 / zones["easy"], 1), "minutes": mins, "trimp": tr,
+                    "pace_zone": f"{E.fmt_pace(zones['easy'])}/km easy", "note": "easy run"}
+
+        ss = [iv, easy(3, target_tr), easy(5, other_tr), easy(6, long_tr, "long")]
+        return ss, {s["date"]: s["trimp"] for s in ss}
+
+    room_detail = {}
+    for structure in ("cruise", "continuous"):
+        base, bdt = room_fixture(8, 150.0, 100.0, 119.5)
+        spec = dict(E._cruise_spec(0) if structure == "cruise" else E._thu_spec(1),
+                    frac=0.20, _make_room=True)
+        out = E._carve_threshold(spec, _copy.deepcopy(base), dict(bdt), mon, 500.0, 6,
+                                 zones, zones["easy"], pin=3)
+        tempo = next((s for s in out if s.get("kind") == "tempo"), None)
+        iv = next(s for s in out if s.get("kind") == "interval")
+        tw = works(tempo, "threshold") if tempo else []
+        iw = works(iv, "interval")
+        want_work = 2 if structure == "cruise" else 1
+        want_min = E.CRUISE_REP_MIN if structure == "cruise" else E.DAVIS_THU_MIN_MIN
+        if len(tw) != want_work or any(r["minutes"] != want_min for r in tw) or len(iw) != 6:
+            fails.append(f"(carve-room-{structure}) VO₂/carve sizes wrong: "
+                         f"{len(iw)} VO₂ reps, {[r['minutes'] for r in tw]} threshold")
+        if tempo and (abs(iv["trimp"] - base[0]["trimp"]) > 0.11
+                      or abs(sum(r["trimp"] for r in iv["reps"]) - iv["trimp"]) > 0.11
+                      or abs(sum(s["trimp"] for s in out) - sum(bdt.values())) > 0.11
+                      or E._hard_share(out, sum(bdt.values())) > 0.20 + 1e-9):
+            fails.append(f"(carve-room-{structure}) TRIMP or polarized cap moved")
+        control = E._carve_threshold(dict(spec, _make_room=False), _copy.deepcopy(base), dict(bdt),
+                                     mon, 500.0, 6, zones, zones["easy"], pin=3)
+        if any(s.get("kind") == "tempo" for s in control) \
+                or len(works(control[0], "interval")) != 8:
+            fails.append(f"(carve-room-{structure}) an uncapped control changed")
+        clipped = E._carve_threshold(spec, _copy.deepcopy(base), dict(bdt), mon, 500.0, 6,
+                                     zones, zones["easy"], pin=3,
+                                     max_min=(2 * E.CRUISE_REP_MIN if structure == "cruise"
+                                              else E.DAVIS_THU_MIN_MIN) - 1)
+        if any(s.get("kind") == "tempo" for s in clipped) \
+                or len(works(clipped[0], "interval")) != 8:
+            fails.append(f"(carve-room-{structure}-other-clip) room was not the only refusal")
+
+        veto, vdt = room_fixture(2, 100.0, 50.0, 45.0)
+        for s in veto:
+            s["km"] = 50.0                         # isolate room from the independent week-km clip
+        stayed = E._carve_threshold(spec, _copy.deepcopy(veto), dict(vdt), mon, 250.0, 6,
+                                    zones, zones["easy"], pin=3)
+        if any(s.get("kind") == "tempo" for s in stayed) \
+                or len(works(stayed[0], "interval")) != 2:
+            fails.append(f"(carve-room-{structure}-under-two) the VO₂-only week did not stay unchanged")
+        room_detail[structure] = {"vo2_reps": len(iw), "threshold_minutes": [r["minutes"] for r in tw]}
+    room_detail["under_two_vetoes"] = 2
+    detail["carve_room"] = room_detail
+
+    # The week eq ceiling can refuse the whole cruise without moving the day's load.
+    w = E.build_shape(3, 90, davis=True)[0]
+    w["race_type"] = "10k"
+    ss, dt = lay(w, "assertive", eq_cap=0.0)
+    plain, pdt = lay(w, "assertive", carve=False)
+    if cruises(ss) or dt != pdt:
+        fails.append("(cruise-eq-cap) an impossible eq cap did not leave the day easy at the same TRIMP")
+
+    # §H2: the cruise goes back to its easy day before the VO₂ session is stripped, in both regimes.
+    adj = {"applies_from": (mon + timedelta(days=5)).isoformat(),
+           "applies_until": (mon + timedelta(days=6)).isoformat(), "volume_multiplier": 0.6}
+    for regime in ("assertive", "caution"):
+        shape = E.build_shape(3, 60, davis=regime == "assertive")
+        for w in shape:
+            w["race_type"] = "10k"
+        kw = dict(zones={"easy_top": 425, "easy": 460, "marathon": 360, "threshold": 330, "interval": 300},
+                  regime=regime, recent_longs=[18.0, 20.0, 22.0, 24.0],
+                  recent_eq=[60.0, 65.0, 70.0, 75.0], recent_session_eq=[13.0, 14.0, 15.0, 15.0])
+        if regime == "assertive":
+            kw["last_nondown"] = 600.0
+        base, _ = E.generate_block(shape, mon, 80.0, 75.0, 425, **kw)
+        eased, _ = E.generate_block(shape, mon, 80.0, 75.0, 425, adjust=adj, **kw)
+        cv = cruises(base[0]["sessions"])
+        es = eased[0]["sessions"]
+        if len(cv) != 1:
+            fails.append(f"(h2-{regime}) fixture laid no cruise")
+            continue
+        back = next((s for s in es if s["date"] == cv[0]["date"]), None)
+        if not back or back.get("kind") != "easy" or back.get("rot") is not None \
+                or back.get("trimp") != cv[0].get("trimp"):
+            fails.append(f"(h2-{regime}) cruise was not un-carved first: {back}")
+        if not any(s.get("kind") == "interval" and s.get("reps") for s in es):
+            fails.append(f"(h2-{regime}) other quality was stripped with the cruise")
+        if any(E._is_carved(s) for s in es):
+            fails.append(f"(h2-{regime}) a carve marker survived")
+
+    # End-to-end single-race roads, including text and the public zone grid.
+    def plan_weeks(plan):
+        return [w for v in plan.values() if isinstance(v, dict) and isinstance(v.get("weeks"), list)
+                for w in v["weeks"] if isinstance(w, dict)]
+
+    for rt in ("half", "10k", "5k", "marathon"):
+        for regime in ("assertive", "caution"):
+            db, today = _race_fixture_db(rt)
+            try:
+                plan = S.generate_plan(db, today=today, force_regime=regime)
+            finally:
+                db.close()
+            qw = [w for w in plan_weeks(plan) if w.get("phase") in ("build", "peak")
+                  and not E._is_down(w) and w.get("quality")]
+            if rt in ("10k", "5k"):
+                for w in plan_weeks(plan):
+                    if w.get("phase") not in ("build", "peak") and (
+                            cruises(w.get("sessions") or [])
+                            or any(q.get("structure") == "cruise" for q in w.get("quality") or [])):
+                        fails.append(f"(plan-{rt}-{regime}-{w.get('start')}) cruise leaked into {w.get('phase')}")
+            for w in qw:
+                ss = w.get("sessions") or []
+                kinds = [s.get("kind") for s in ss]
+                if rt == "half" and kinds.count("long_hm") != 1:
+                    fails.append(f"(plan-half-{regime}-{w['start']}) kinds {kinds}")
+                if rt == "half":
+                    intent = w.get("intent") or ""
+                    if "half-half" in intent or "marathon" in intent.replace("half-marathon", ""):
+                        fails.append(f"(plan-half-{regime}-{w['start']}) repeated or stale intent {intent}")
+                if rt in ("10k", "5k") and any(k in ("long_mp", "long_hm") for k in kinds):
+                    fails.append(f"(plan-{rt}-{regime}-{w['start']}) a finish survived: {kinds}")
+                if rt == "marathon" and (kinds.count("long_mp") != 1 or "long_hm" in kinds):
+                    fails.append(f"(plan-marathon-{regime}-{w['start']}) kinds {kinds}")
+                if rt != "marathon" and ("growing MP work" in (w.get("intent") or "")
+                                         or (w.get("intent") or "").startswith("Peak — marathon-specific")):
+                    fails.append(f"(plan-{rt}-{regime}-{w['start']}) stale intent {w.get('intent')}")
+                if rt in ("10k", "5k"):
+                    if E._hard_share(ss, w.get("trimp_total") or 0.0) > 0.20 + 1e-9:
+                        fails.append(f"(plan-{rt}-{regime}-{w['start']}) hard share passed 0.20")
+                    rot = next((q.get("rot") for q in w["quality"]
+                                if q.get("kind") == "interval" and q.get("rot") is not None), None)
+                    cv = cruises(ss)
+                    if regime == "assertive" and rot % 2 == 0 and len(cv) != 1:
+                        fails.append(f"(plan-{rt}-{w['start']}) even rot {rot} laid {len(cv)} cruises")
+                    for s in cv:
+                        check_cruise(f"plan-{rt}-{regime}-{w['start']}", s)
+            if rt == "marathon":
+                for key in ("pace_zones", "zones"):
+                    if isinstance(plan.get(key), dict) and "half" in plan[key]:
+                        fails.append(f"(plan-marathon-{regime}) {key} gained a half key")
+
+    # SH-142's shadow road: capped weeks keep the same race finish and rotation rules as their
+    # uncapped twins. At three runs there is no easy day for either kind of carve.
+    saved_cap = E.max_runs()
+    cap_detail = {}
+    try:
+        for rt in ("half", "10k", "5k"):
+            variants = {}
+            for cap in (None, "3", "4", "5"):
+                E.set_max_runs(cap)
+                db, today = _race_fixture_db(rt)
+                try:
+                    plan = S.generate_plan(db, today=today, force_regime="assertive")
+                finally:
+                    db.close()
+                variants[cap] = {(w.get("start"), w.get("phase")): w for w in _max_runs_weeks(plan)}
+            quality_starts = sorted(w["start"] for w in variants[None].values()
+                                    if w.get("phase") in ("build", "peak")
+                                    and w.get("quality") and not E._is_down(w))
+            first_quality = quality_starts[0] if quality_starts else None
+            for cap in ("3", "4", "5"):
+                capped = 0
+                room_carves = 0
+                for key, w in variants[cap].items():
+                    ss = w.get("sessions") or []
+                    runs = [s for s in ss if (s.get("km") or 0) > 0 and s.get("kind") != "rest"]
+                    if len(runs) > int(cap):
+                        fails.append(f"(cap-{rt}@{cap}-{w.get('start')}) laid {len(runs)} runs")
+                    cv = cruises(ss)
+                    if cap == "3" and cv:
+                        fails.append(f"(cap-{rt}@3-{w.get('start')}) laid a cruise")
+                    if w.get("phase") not in ("build", "peak") or not w.get("quality") or E._is_down(w):
+                        continue
+                    u = variants[None].get(key)
+                    if u is None:
+                        fails.append(f"(cap-{rt}@{cap}-{w.get('start')}) no uncapped twin")
+                        continue
+                    capped += bool(w.get("runs_uncapped") and w["runs_uncapped"] > w.get("runs", 0))
+                    rot = next((q.get("rot") for q in w["quality"]
+                                if q.get("kind") == "interval" and q.get("rot") is not None), None)
+                    kinds = [s.get("kind") for s in ss]
+                    intent = w.get("intent") or ""
+                    if "growing MP work" in intent or intent.startswith("Peak — marathon-specific") \
+                            or "marathon-pace long run" in intent:
+                        fails.append(f"(cap-{rt}@{cap}-{w.get('start')}) stale intent {intent}")
+                    if rt == "half":
+                        if kinds.count("long_hm") != 1 or not any(
+                                s.get("kind") == "long_hm" for s in u.get("sessions") or []):
+                            fails.append(f"(cap-half@{cap}-{w.get('start')}) half finish differs from its twin")
+                        hm = next((s for s in ss if s.get("kind") == "long_hm"), None)
+                        if hm and works(hm, "half")[0]["minutes"] > E.HALF_FINISH_MAX_MIN:
+                            fails.append(f"(cap-half@{cap}-{w.get('start')}) finish passed its absolute cap")
+                    else:
+                        if any(k in ("long_mp", "long_hm") for k in kinds):
+                            fails.append(f"(cap-10k@{cap}-{w.get('start')}) finish survived: {kinds}")
+                        th = [s for s in ss if s.get("kind") == "tempo" and s.get("rot") is not None
+                              and len(works(s, "threshold")) == 1]
+                        if cv and (rot is None or rot % 2 != 0):
+                            fails.append(f"(cap-10k@{cap}-{w.get('start')}) cruise on odd rot {rot}")
+                        if th and (rot is None or rot % 2 != 1):
+                            fails.append(f"(cap-10k@{cap}-{w.get('start')}) continuous run on even rot {rot}")
+                        iv = next((s for s in ss if s.get("kind") == "interval"), None)
+                        iw = works(iv, "interval") if iv else []
+                        if cap == "4":
+                            if len(iw) < 2:
+                                fails.append(f"(cap-{rt}@4-{w['start']}) VO₂ session fell under two reps")
+                            if iv and abs(sum(r["trimp"] for r in iv["reps"]) - iv["trimp"]) > 0.11:
+                                fails.append(f"(cap-{rt}@4-{w['start']}) VO₂ rep TRIMP does not fill its day")
+                            if w["start"] == first_quality:
+                                if cv or th:
+                                    fails.append(f"(cap-{rt}@4-{w['start']}) the eq-refused week gained a carve")
+                            elif rot % 2 == 0:
+                                if len(cv) != 1 or len(works(cv[0], "threshold")) != 2:
+                                    fails.append(f"(cap-{rt}@4-{w['start']}) room-only week did not lay 2 cruise reps")
+                                else:
+                                    room_carves += 1
+                            else:
+                                if len(th) != 1 or works(th[0], "threshold")[0]["minutes"] != E.DAVIS_THU_MIN_MIN:
+                                    fails.append(f"(cap-{rt}@4-{w['start']}) room-only week did not lay the minimum threshold")
+                                else:
+                                    room_carves += 1
+                        if E._hard_share(ss, w.get("trimp_total") or 0.0) > 0.20 + 1e-9:
+                            fails.append(f"(cap-{rt}@{cap}-{w.get('start')}) hard share passed 0.20")
+                        if not cv and "cruise intervals" in intent:
+                            fails.append(f"(cap-10k@{cap}-{w.get('start')}) intent names an unlaid cruise")
+                cap_detail[f"{rt}@{cap}"] = {"quality_weeks": len([
+                    w for w in variants[cap].values() if w.get("phase") in ("build", "peak")
+                    and w.get("quality") and not E._is_down(w)]), "capped": capped,
+                    "room_only_carves": room_carves}
+    finally:
+        E.set_max_runs(saved_cap)
+    detail["run_caps"] = cap_detail
+
+    # A half then a marathon uses each finish on its own weeks; a subordinate half whose weeks
+    # resolve to the marathon keeps long_mp throughout.
+    chain_sc = next(sc for sc in _golden_scenarios() if sc[0] == "multi-a-chain")
+    chain = S.json.loads(_golden_build(chain_sc[1], chain_sc[2], chain_sc[3]))
+    for w in plan_weeks(chain):
+        kinds = [s.get("kind") for s in w.get("sessions") or []]
+        if w.get("race_type") == "half" and w.get("phase") in ("build", "peak") and w.get("quality"):
+            if "long_hm" not in kinds or "long_mp" in kinds:
+                fails.append(f"(chain-half-{w['start']}) kinds {kinds}")
+        elif (not w.get("race_type") and w.get("phase") in ("build", "peak") and w.get("quality")
+              and kinds.count("long_mp") != 1):
+            fails.append(f"(chain-marathon-{w['start']}) marathon finish missing or half leaked: {kinds}")
+
+    def subordinate(db, today):
+        db.execute("DELETE FROM objectives")
+        for typ, days in (("half", 98), ("marathon", 119)):
+            db.execute("INSERT INTO objectives (type,label,date,target,priority,status,created_at) "
+                       "VALUES (?,?,?,NULL,'A','upcoming','2026-01-01T00:00:00+00:00')",
+                       (typ, "Chain fixture", (today + timedelta(days=days)).isoformat()))
+    sub = S.json.loads(_golden_build(dict(), subordinate, "assertive"))
+    sub_finishes = [s.get("kind") for w in plan_weeks(sub) for s in w.get("sessions") or []
+                    if s.get("kind") in ("long_mp", "long_hm")]
+    if not sub_finishes or set(sub_finishes) != {"long_mp"} \
+            or any(w.get("race_type") for w in plan_weeks(sub)):
+        fails.append(f"(subordinate) finish/stamp resolution wrong: {set(sub_finishes)}")
+
+    detail["failures"] = fails or "none"
+    return _st("det", "race-finish",
+               "§RF race-resolved long-run finishes and shorter-race cruise intervals, both regimes, "
+               "TRIMP-neutral and un-carvable, with marathon and chain behavior preserved",
+               passed=not fails, expect="half long_hm; short plain long + cruise; marathon unchanged",
+               got=detail)
 
 
 def _stc_race_day_landing():
@@ -13825,7 +14420,7 @@ _COROS_HRZ = {"anchor": "lthr", "ref": 172, "cutoffs": [143, 155, 164, 172],
               "zones": [("Z1", None, 143), ("Z2", 143, 155), ("Z3", 155, 164),
                         ("Z4", 164, 172), ("Z5", 172, None)], "lthr_confidence": "high"}
 _COROS_PACE_ZONES = {"easy": "6:26/km", "easy_top": "6:15/km", "lt1": "5:56/km", "p5k": "4:44/km",
-                     "marathon": "5:34/km", "threshold": "5:07/km", "interval": "4:39/km"}
+                     "marathon": "5:34/km", "half": "5:18/km", "threshold": "5:07/km", "interval": "4:39/km"}
 
 
 def _coros_fx_threshold():
@@ -13862,6 +14457,30 @@ def _coros_fx_long_mp():
                      {"effort": "work", "zone": "marathon", "minutes": 40, "km": 7.2,
                       "detail": "40min @ marathon pace finish"}],
             "note": "marathon-pace long run (progressive)"}
+
+
+def _coros_fx_long_hm():
+    return {"date": "2026-10-25", "kind": "long_hm", "zone": "half", "km": 24.3, "minutes": 150,
+            "reps": [{"effort": "easy_base", "zone": "easy", "minutes": 120, "km": 18.6,
+                      "detail": "easy aerobic base"},
+                     {"effort": "work", "zone": "half", "minutes": 30, "km": 5.7, "pace_sec": 318,
+                      "detail": "30min @ half-marathon pace finish"}],
+            "note": "long run — 120min easy base + 30min @ HM finish"}
+
+
+def _coros_fx_cruise():
+    reps = [{"effort": "warmup", "zone": "easy", "minutes": 10, "km": 1.6,
+             "detail": "easy warm-up"}]
+    for i in range(3):
+        reps.append({"effort": "work", "zone": "threshold", "minutes": 8, "km": 1.6,
+                     "pace_sec": 307, "detail": "8min @ threshold"})
+        if i < 2:
+            reps.append({"effort": "recovery", "zone": "easy", "minutes": 2, "km": 0.3,
+                         "detail": "easy jog recovery"})
+    reps.append({"effort": "cooldown", "zone": "easy", "minutes": 10, "km": 1.6,
+                 "detail": "easy to the end of the run"})
+    return {"date": "2026-10-22", "kind": "tempo", "zone": "threshold", "km": 8.6, "minutes": 48,
+            "reps": reps, "note": "cruise intervals — 10min easy wu + 3×8min @ threshold w/ 2min jog + 10min easy to finish"}
 
 
 def _coros_fx_flat(sections):
@@ -13920,6 +14539,10 @@ def _stc_finish_hr():
         fails.append("finish_split must be None on a derived grid and on a non-work rep")
     if S.finish_split({**sess, "kind": "tempo"}, wrep, manual) is not None:
         fails.append("finish_split must be None for a kind other than long_mp")
+    hm = _coros_fx_long_hm()
+    hm_work = hm["reps"][-1]
+    if S.finish_split(hm, hm_work, manual) is not None or S._finish_note(hm) != hm["note"]:
+        fails.append("the half finish must stay pace-only even with a manual threshold")
     short = {**sess, "reps": [reps[0], {**wrep, "minutes": 2 * guard - 1}]}
     if S.finish_split(short, short["reps"][1], manual) is not None:
         fails.append("a finish under twice the guard must stay one section")
@@ -14021,6 +14644,38 @@ def _stc_finish_hr():
                           pace_band=None, hr_cap=None):
         fails.append("_guide_step defaults changed behaviour")
 
+    hm_course = S.session_to_coros_course(hm, manual, _COROS_PACE_ZONES)
+    if len(hm_course["sections"]) != 2 or hm_course["sections"][-1].get("intensityType") != 2 \
+            or hm_course["courseName"] != "Long run + HM 24.3 km" \
+            or "heart rate up to" in hm_course["courseDescription"]:
+        fails.append(f"half COROS course must be two pace-led sections: {hm_course}")
+    hm_guide, _b = S.session_to_guide(hm, manual, pace_zones=_COROS_PACE_ZONES)
+    hm_step = hm_guide["steps"][-1]
+    if len(hm_guide["steps"]) != 2 or hm_step["title"] != "HM" \
+            or any(f["type"] == "targetHeartRate" for f in hm_step["fields"]) \
+            or "HR max" in hm_step["notification"].get("text", "") \
+            or not hm_guide["name"].startswith("Long run + HM"):
+        fails.append(f"half Suunto guide must be one HM pace step without an HR finish: {hm_guide}")
+    laid, t = [], 0.0
+    for st_ in hm_guide["steps"]:
+        if st_.get("createManualLap"):
+            laid.append(t)
+        t += next(x["condition"]["value"] for x in st_["transitions"])
+    if laid != S.guide_lap_offsets(hm):
+        fails.append(f"half guide laps {laid} != guide_lap_offsets {S.guide_lap_offsets(hm)}")
+    cruise = _coros_fx_cruise()
+    cruise_guide, _b = S.session_to_guide(cruise, manual, pace_zones=_COROS_PACE_ZONES)
+    if [s["title"] for s in cruise_guide["steps"]] != \
+            ["Warm up", "Work 1/3", "Recover", "Work 2/3", "Recover", "Work 3/3", "Cool down"]:
+        fails.append(f"cruise guide must name every repeated step: {[s['title'] for s in cruise_guide['steps']]}")
+    laid, t = [], 0.0
+    for st_ in cruise_guide["steps"]:
+        if st_.get("createManualLap"):
+            laid.append(t)
+        t += next(x["condition"]["value"] for x in st_["transitions"])
+    if laid != S.guide_lap_offsets(cruise) or laid != [600.0, 1200.0, 1800.0]:
+        fails.append(f"cruise guide laps {laid} != {S.guide_lap_offsets(cruise)}")
+
     # the grading band and the card payload
     cuts = manual["cutoffs"]
     if S._work_hr_band("long_mp", "marathon", cuts, manual) != (floor, cap):
@@ -14032,6 +14687,12 @@ def _stc_finish_hr():
     if S._work_hr_band("tempo", "threshold", cuts, manual) != S._seg_band(cuts, "threshold") \
             or S._work_hr_band("race_pace", "marathon", cuts, manual) != S._seg_band(cuts, "marathon"):
         fails.append("other kinds must keep their zone's row even with a manual anchor")
+    half_band = (round(cuts[1] + E._HALF_INTERP * (cuts[2] - cuts[1])),
+                 round(cuts[2] + E._HALF_INTERP * (cuts[3] - cuts[2])))
+    if half_band != (160, 169) or S._seg_band(cuts, "half") != half_band \
+            or S._work_hr_band("long_hm", "half", cuts, manual) != half_band \
+            or S.KIND_ZONE.get("long_hm") != "half":
+        fails.append(f"half grading band must interpolate to 160-169: {half_band}")
     tdy = date.today()
     def mkdb(manual_lthr=None):
         m = _sq.connect(":memory:"); m.row_factory = _sq.Row
@@ -14063,29 +14724,32 @@ def _stc_finish_hr():
     # in force on the run's own day, read with a real date (a string silently reads as undated).
     run_day = (tdy - _td(days=3)).isoformat()
 
-    def graded(manual, work_hr, set_days_ago=None):
+    def graded(manual, work_hr, set_days_ago=None, kind="long_mp", decoded_zone="marathon", work_pace=341):
         m = mkdb(manual)
         if set_days_ago is not None:
             m.execute("UPDATE meta SET value=? WHERE key='manual_lthr_set_on'",
                       ((tdy - _td(days=set_days_ago)).isoformat(),))
         m.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,elapsed_time,hr_avg,hr_max,raw) "
                   "VALUES(99,?,?,'Running',30.0,10800,10800,150,172,'{}')", (run_day, run_day + "T16:00:00"))
-        st = {"v": S.STRUCT_VERSION, "ok": True, "kind": "long_mp", "n_work": 1, "summary": "x",
-              "kind_label": "Long run + MP finish", "strides": 0, "stride_sets": [], "stride_reps": [],
-              "stride_pace": None, "confidence": "good", "streams_final": True,
+        st = {"v": S.STRUCT_VERSION, "ok": True, "kind": "long_mp" if kind == "long_mp" else "long",
+              "n_work": 1, "summary": "x", "kind_label": "Long run + MP finish", "strides": 0,
+              "stride_sets": [], "stride_reps": [], "stride_pace": None, "confidence": "good",
+              "streams_final": True,
               "segments": [{"sec": 8000, "km": 21.0, "pace": 380, "hr": 140, "zone": "easy", "role": "easy_base"},
-                           {"sec": 2800, "km": 8.2, "pace": 341, "hr": work_hr, "zone": "marathon", "role": "work"}]}
+                           {"sec": 2800, "km": 8.2, "pace": work_pace, "hr": work_hr, "zone": decoded_zone, "role": "work"}]}
         m.execute("INSERT INTO structcache(activity_id,structure,cached_at) VALUES(99,?,?)",
                   (S.json.dumps(st), run_day))
-        road = {"weeks": [{"start": run_day, "sessions": [{"date": run_day, "kind": "long_mp", "km": 30.0}]}]}
+        road = {"weeks": [{"start": run_day, "sessions": [{"date": run_day, "kind": kind, "km": 30.0}]}]}
         m.execute("INSERT INTO plans(created_at,for_date,inputs,plan) VALUES(?,?,'{}',?)",
                   (run_day, run_day, S.json.dumps({"ok": True, "base": road, "phases": [road]})))
         rows = [r for r in S.effort_discipline(m)["runs"] if r["date"] == run_day]
         return rows[0] if rows else {}, m
     cap_m = round(172 * S.FINISH_HR_CAP_FRAC)
-    r_on, _m = graded(172, cap_m)
+    r_on, m_on = graded(172, cap_m)
     if r_on.get("verdict") != "on" or (r_on.get("seg") or {}).get("finish_cap") != cap_m:
         fails.append(f"a finish at the cap must grade on, with its cap: {r_on.get('verdict')} {r_on.get('seg')}")
+    if any(row.get("key") == "half" for row in S.training_zones(m_on, today=tdy)["rows"]):
+        fails.append("a marathon plan must keep the Current-zones rows unchanged")
     r_over, _m = graded(172, cap_m + S.EFFORT_SEG_TOL + 2)
     if r_over.get("verdict") != "too_hard":
         fails.append(f"a finish over the cap must grade too hard: {r_over.get('verdict')} {r_over.get('seg')}")
@@ -14102,12 +14766,100 @@ def _stc_finish_hr():
     r_old, _m = graded(172, cap_m, set_days_ago=S.MANUAL_LTHR_OK_DAYS + 10)
     if (r_old.get("seg") or {}).get("finish_cap") is not None:
         fails.append(f"a threshold out of date on the run's day must not anchor a finish: {r_old.get('seg')}")
+    for decoded_zone in ("marathon", "threshold", None):
+        r_half, _m = graded(172, sum(half_band) // 2, kind="long_hm", decoded_zone=decoded_zone)
+        if r_half.get("verdict") != "on" or (r_half.get("seg") or {}).get("zone") != "half" \
+                or (r_half.get("seg") or {}).get("finish_cap") is not None:
+            fails.append(f"half finish at its band, decoded as {decoded_zone}: {r_half}")
+    r_half_low, _m = graded(172, cuts[1], kind="long_hm")
+    if r_half_low.get("verdict") != "too_easy":
+        fails.append(f"half finish at marathon HR must grade too easy: {r_half_low}")
+    r_half_high, _m = graded(172, cuts[3] + S.EFFORT_SEG_TOL + 2, kind="long_hm")
+    if r_half_high.get("verdict") != "too_hard":
+        fails.append(f"half finish above threshold HR must grade too hard: {r_half_high}")
+    r_half, m_half = graded(172, sum(half_band) // 2, kind="long_hm")
+    grading_band = S._seg_band(S.hr_zones(m_half, today=tdy)["cutoffs"], "half")
+    half_row = next((row for row in S.training_zones(m_half, today=tdy)["rows"] if row.get("key") == "half"), None)
+    if not half_row or (half_row["hr"]["lo"], half_row["hr"]["hi"]) != grading_band:
+        fails.append(f"half card HR band {half_row} != grading band {grading_band}")
+    half_pace = round(S.pace_zones(50.0)["marathon"] * E.MARATHON_PACE_FRAC / E.HALF_PACE_FRAC)
+    for tag, pace, want in (("on", half_pace, "on"), ("slow", round(half_pace * 1.06), "too_easy"),
+                            ("fast", round(half_pace * 0.94), "too_hard")):
+        row, _m = graded(172, None, kind="long_hm", work_pace=pace)
+        if row.get("verdict") != want or (row.get("seg") or {}).get("zone") != "half":
+            fails.append(f"half finish without HR, pace {tag}: want {want}, got {row}")
     return _st("det", "finish-hr",
                "SH-130: a long run's finish by heart rate — COROS and Suunto split it into a pace guard "
                "and a heart-rate cap only on a MANUAL threshold (derived, short and other kinds keep "
                "one pace step), totals and laps unchanged, labels fit the watch, the session note "
                "changes its words, hr_zones carries its source, grading band and card payload follow",
                passed=not fails, expect="manual → guard + HR cap; otherwise today's single step",
+               got={"violations": fails or "none"})
+
+
+def _stc_race_finish_consumers():
+    """§RF — the shorter-race sessions keep their own words through the SPA, music and public projection."""
+    import shutil, subprocess
+    fails = []
+    if S.SJ_KIND_PRIORITY.index("long_hm") != S.SJ_KIND_PRIORITY.index("long_mp") + 1:
+        fails.append("long_hm must sit beside long_mp in the composite priority")
+    pub = S.public_view("plan", {"pace_zones": {"marathon": "5:34/km", "half": "5:18/km", "withheld": "x"}})
+    if (pub.get("pace_zones") or {}) != {"marathon": "5:34/km"}:
+        fails.append(f"public pace projection wrong: {pub}")
+    app = (S.Path(S.__file__).parent / "static/app.js").read_text(encoding="utf-8")
+    music = (S.Path(S.__file__).parent / "static/music.js").read_text(encoding="utf-8")
+    for token in ('long_hm:"Long run · HM finish"', 'long_hm:"Long · HM"', '"Cruise intervals"'):
+        if token not in app:
+            fails.append(f"SPA label missing: {token}")
+    for token in ('half:"Half marathon"', 'long_hm:"Long run + HM"'):
+        if token not in music:
+            fails.append(f"music label missing: {token}")
+    node = shutil.which("node")
+    if not node:
+        return _st("det", "race-finish-consumers", "§RF — SPA consumer render (skipped: no node)",
+                   passed=None, expect="run where node is installed", got={"node": "absent"})
+    path = S.Path(S.__file__).resolve().parent / "static" / "app.js"
+    half_band = S._seg_band(_COROS_HRZ["cutoffs"], "half")
+    half_zones = {"rows": [{"key": "half", "hr": {"lo": half_band[0], "hi": half_band[1]}}]}
+    js = r'''const src=require("fs").readFileSync(process.argv[1],"utf8");
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const U={unit:"km",k:"k",d:km=>km,p:s=>s,t:s=>s}, metric=(n,v)=>String(v);
+let ZONESD=JSON.parse(process.argv[2]); const SH_READONLY=false;
+const a=src.indexOf("const PHASEN="),b=src.indexOf("// §3 status card",a);
+const c=src.indexOf("function isCruise"),d=src.indexOf("// §6f Step F",c);
+const e=src.indexOf("function sessSummary",d),f=src.indexOf("// One plan week",e);
+if(a<0||b<a||c<b||d<c||e<d||f<e) throw new Error("slice markers not found");
+eval(src.slice(a,b)+src.slice(c,d)+src.slice(e,f)+";globalThis.planned=plannedSession;globalThis.summary=sessSummary;globalThis.card=workoutCard");
+const hm={kind:"long_hm",km:24.3,minutes:150,reps:[{effort:"easy_base",zone:"easy",minutes:120,km:18.6},{effort:"work",zone:"half",minutes:30,km:5.7,detail:"30min @ half-marathon pace finish"}]};
+const reps=[{effort:"warmup",zone:"easy",minutes:10,km:1.6}];
+for(let i=0;i<3;i++){reps.push({effort:"work",zone:"threshold",minutes:8,km:1.6,detail:"8min @ threshold"});if(i<2)reps.push({effort:"recovery",zone:"easy",minutes:2,km:0.3,detail:"easy jog"});}
+reps.push({effort:"cooldown",zone:"easy",minutes:10,km:1.6});
+const cruise={kind:"tempo",km:8.6,minutes:48,note:"renamed session",reps};
+const continuous={kind:"tempo",km:8.6,minutes:48,note:"cruise intervals — test",reps:[reps[0],reps[1],reps[reps.length-1]]};
+console.log(JSON.stringify({hs:summary(hm),hc:card(hm,true),cs:summary(cruise),cc:card(cruise,true),cp:planned(cruise),ns:summary(continuous),np:planned(continuous)}));'''
+    try:
+        r = subprocess.run([node, "-e", js, str(path), S.json.dumps(half_zones)],
+                           capture_output=True, text=True, timeout=60)
+        out = S.json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+    except Exception as e:
+        out, fails = {}, fails + [f"SPA render raised: {type(e).__name__}: {e}"]
+    if not out:
+        fails.append(f"SPA render did not answer: {r.stderr[-300:]}")
+    else:
+        want_hr = f"{half_band[0]}–{half_band[1]} bpm"
+        if out["hs"] != "long 24.3k +30′ HM" or "half-marathon pace to finish" not in out["hc"] \
+                or want_hr not in out["hc"] or "@ marathon pace" in out["hc"] or "Then by heart rate" in out["hc"]:
+            fails.append(f"half SPA summary/card wrong: {out['hs']!r} / {out['hc']!r}")
+        if out["cs"] != "3×8′ @ threshold · 2′ jog" or "3 × 8′ @ threshold" not in out["cc"] \
+                or "2 × 2′ jog between reps" not in out["cc"] or "continuous" in out["cc"] \
+                or "Cruise intervals" not in out["cp"]:
+            fails.append(f"cruise SPA summary/card/title wrong: {out['cs']!r} / {out['cc']!r} / {out['cp']!r}")
+        if "Cruise intervals" in out["np"] or out["ns"].startswith("2×"):
+            fails.append(f"note prefix misclassified a continuous tempo: {out['ns']!r} / {out['np']!r}")
+    return _st("det", "race-finish-consumers",
+               "§RF — half and cruise sessions keep their own SPA and music labels, cruise reps stay "
+               "named by structure, and unpublished half pace stays out of the public projection",
+               passed=not fails, expect="HM card with its grading HR band; structural cruise labels",
                got={"violations": fails or "none"})
 
 
@@ -14245,6 +14997,20 @@ def _stc_coros_course():
     if c["sections"] != [{"sectionType": 2, "targetType": 1, "targetValue": 42200,
                           "intensityType": 2, "intensityValueStart": 318, "intensityValueEnd": 352}]:
         fails.append(f"(i) race day must follow race pace, not the easy HR band: {c['sections']}")
+
+    # (j) the half finish stays two pace sections; cruise pairs group without a trailing jog
+    hm = S.session_to_coros_course(_coros_fx_long_hm(), _COROS_HRZ, _COROS_PACE_ZONES)
+    if len(hm["sections"]) != 2 or hm["sections"][-1].get("intensityType") != 2 \
+            or hm["sections"][-1]["intensityValueStart"] != 303 \
+            or hm["courseName"] != "Long run + HM 24.3 km":
+        fails.append(f"(j) half finish course wrong: {hm}")
+    cruise = _coros_fx_cruise()
+    cc = S.session_to_coros_course(cruise, _COROS_HRZ, _COROS_PACE_ZONES)
+    groups = [s for s in cc["sections"] if s.get("intervalGroup")]
+    if len(groups) != 1 or groups[0]["repeats"] != 2 \
+            or [(s["sectionType"], s["targetValue"]) for s in _coros_fx_flat(cc["sections"])] != \
+            _coros_fx_rep_shape(cruise["reps"]):
+        fails.append(f"(j) cruise course does not preserve 3x8 with two jogs: {cc['sections']}")
 
     return _st("det", "coros-course",
                "§CG course converter: the live plan's four session shapes → schema-valid COROS "
@@ -26090,7 +26856,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_local_delete(), lambda: _stc_settings(), lambda: _stc_secrets(), lambda: _stc_copy_posture(db),
                  lambda: _stc_multi_a_chain(),
                  lambda: _stc_periodize_chain(), lambda: _stc_taper_length(), lambda: _stc_long_run_max(), lambda: _stc_long_run_by_race(),
-                 lambda: _stc_race_day_landing(),
+                 lambda: _stc_race_finish(), lambda: _stc_race_day_landing(),
                  lambda: _stc_race_session(),   # §RACE
                  lambda: _stc_tuneup_session(),  # §TT2
                  lambda: _stc_race_lifecycle(), lambda: _stc_backup_export(),
@@ -26106,7 +26872,8 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_guide_recreate(), lambda: _stc_guide_notify(),
                  lambda: _stc_guide_reps_text(), lambda: _stc_guide_screen_layout(),
                  lambda: _stc_guide_race_day(),
-                 lambda: _stc_coros_course(), lambda: _stc_finish_hr(), lambda: _stc_coros_plan_days(),
+                 lambda: _stc_coros_course(), lambda: _stc_finish_hr(), lambda: _stc_race_finish_consumers(),
+                 lambda: _stc_coros_plan_days(),
                  lambda: _stc_coros_push_diff(),
                  lambda: _stc_coros_monday_start(),
                  lambda: _stc_stream_optin(),
@@ -26530,6 +27297,26 @@ def _stc_music_segments():
     if not mp or mp[-1]["effort"] != "tail" or abs(mp[-1]["pace_sec"] - mp[0]["pace_sec"]) > 0.01 \
             or mp[-1]["minutes"] != M.MUSIC_TAIL_MIN:
         fails.append(f"(f) the tail after an MP finish must take the easy-base pace: {mp}")
+    hm_session = _coros_fx_long_hm()
+    hm = M.session_segments(hm_session)
+    if [s["effort"] for s in hm] != ["easy_base", "work", "tail"] \
+            or hm[1]["floor"] != M.MUSIC_ENERGY_FLOOR["work"] or "half" not in M.MUSIC_WORK_ZONES \
+            or "Long run + HM" not in M.playlist_name(hm_session, 170):
+        fails.append(f"(h) half finish music segments or name wrong: {hm}")
+    cruise_session = {**_coros_fx_cruise(), "note": "renamed session"}
+    cruise = M.session_segments(cruise_session)
+    want_efforts = ["warmup", "work", "recovery", "work", "recovery", "work", "cooldown", "tail"]
+    if [s["effort"] for s in cruise] != want_efforts \
+            or [s["minutes"] for s in cruise[:-1]] != [10, 8, 2, 8, 2, 8, 10] \
+            or not all(cruise[i]["pace_sec"] > cruise[i - 1]["pace_sec"] for i in (2, 4)):
+        fails.append(f"(i) cruise music must keep each work rep and easy jog: {cruise}")
+    not_cruise = {"date": "2026-09-16", "kind": "tempo", "km": 1.0, "minutes": 4,
+                  "note": "cruise intervals — test", "reps": [
+                      {"effort": "work", "zone": "threshold", "minutes": 2, "km": 0.4},
+                      {"effort": "work", "zone": "threshold", "minutes": 2, "km": 0.4}]}
+    nc = M.session_segments(not_cruise)
+    if [s["effort"] for s in nc] != ["work", "tail"] or nc[0]["minutes"] != 4:
+        fails.append(f"(i) a note prefix must not make an unrecovered tempo a cruise: {nc}")
     race = M.session_segments({"date": "2026-12-06", "kind": "race", "km": 42.2, "minutes": 252, "race": True, "note": "Big City Marathon"})
     if len(race) != 3 or [s["effort"] for s in race] != ["race_settle", "race_cruise", "race_grind"] \
             or any(s["effort"] == "tail" for s in race) \

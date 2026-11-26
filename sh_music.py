@@ -52,7 +52,7 @@ MUSIC_WORK_STEP_PCT = 3.0      # §BEAT5 (0.65.0) — WORK segments take the who
 #                                the plain 1.5 % step (172.8 for legs that showed 169.5). The easy step
 #                                stays the setting's: the fast end of the curve is where the gap costs.
 MUSIC_WORK_EFFORTS = ("work", "race", "race_settle", "race_cruise", "race_grind")   # the efforts that take it…
-MUSIC_WORK_ZONES = ("marathon", "threshold", "interval")                    # …and the table rows that show it
+MUSIC_WORK_ZONES = ("marathon", "half", "threshold", "interval")            # …and the table rows that show it
 MUSIC_CLIMB_EFFORTS = ("long_3",)   # §BEAT10 (0.68.6) — the segment that climbs to the line: it picks FIRST, takes
                                     # songs at or above the target first, and plays them in rising tempo
 MUSIC_RACE_EFFORTS = ("race_settle", "race_cruise", "race_grind")   # one list picked whole, one rising line
@@ -496,7 +496,7 @@ def target_spm(curve, pace_sec, step_pct=None, ramp=None, work=False, lift=0.0):
 def cadence_table(curve, zones, step_pct=None, ramp=None, lift=0.0):
     """The page's cadence card rows: one per pace zone the plan prescribes."""
     rows = []
-    for name in ("easy", "lt1", "marathon", "threshold", "interval"):
+    for name in ("easy", "lt1", "marathon", "half", "threshold", "interval"):
         p = _pace_sec(zones.get(name)) if zones else None
         if not p:
             continue
@@ -673,6 +673,14 @@ def _rep_pace(rep):
     return _pace_sec(rep.get("pace_zone"))
 
 
+def _is_cruise(session):
+    reps = session.get("reps") or []
+    work = [i for i, r in enumerate(reps) if r.get("effort") == "work"]
+    return (session.get("kind") == "tempo" and len(work) >= 2
+            and all(any(r.get("effort") == "recovery" for r in reps[a + 1:b])
+                    for a, b in zip(work, work[1:])))
+
+
 def session_segments(session):
     """One plan session → [{label, effort, minutes, pace_sec, floor}] in running order. Structured
     sessions follow their reps; a plain easy run is one segment; a long run at or over
@@ -707,7 +715,9 @@ def session_segments(session):
             out.append({"label": f"{label} — {det}" if det else label, "effort": ef,
                         "minutes": float(r.get("minutes") or 0), "pace_sec": _rep_pace(r),
                         "floor": MUSIC_ENERGY_FLOOR.get(ef, MUSIC_ENERGY_FLOOR["work"])})
-        return _with_tail(_coalesce_short([s for s in out if s["minutes"] > 0 and s["pace_sec"]]))
+        segs = [s for s in out if s["minutes"] > 0 and s["pace_sec"]]
+        cruise = _is_cruise(session)
+        return _with_tail(segs if cruise else _coalesce_short(segs))
     pace = minutes * 60.0 / km
     if kind.startswith("long") and minutes >= MUSIC_LONG_SPLIT_MIN:
         third = minutes / 3.0
@@ -1103,8 +1113,8 @@ def source_scores(conn):
 
 
 # ── Names ────────────────────────────────────────────────────────────────────
-KIND_LABEL = {"easy": "Easy", "long": "Long run", "long_mp": "Long run + MP", "tempo": "Tempo",
-              "interval": "Intervals", "progression": "Progression", "race_pace": "Race pace",
+KIND_LABEL = {"easy": "Easy", "long": "Long run", "long_mp": "Long run + MP", "long_hm": "Long run + HM",
+              "tempo": "Tempo", "interval": "Intervals", "progression": "Progression", "race_pace": "Race pace",
               "race": "Race", "strides": "Strides"}
 
 

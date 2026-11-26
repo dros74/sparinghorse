@@ -10,6 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.97.0] - 2026-11-26
+
+### Added
+
+- **The long run's finish now follows your goal race.** On half-marathon Build and Peak quality weeks the
+  long run finishes at half-marathon pace, by pace, instead of marathon pace. The finish grows as before,
+  capped at the smaller of 10 % of the week's planned kilometres, converted to minutes at half-marathon
+  pace, and 35 minutes. On 10 km and 5 km plans those weeks keep a plain easy long run. On the mid-week
+  threshold day, the weeks without the continuous threshold run carry cruise intervals instead: 8-minute
+  repetitions at threshold with 2-minute easy jogs. The cautious regime lays them in every quality week.
+  With a runs-a-week limit, the VO₂ session gives up whole repetitions when needed so the shortest cruise
+  or threshold run fits. Marathon plans and other race types are unchanged. The idea comes from Andrel666's
+  fork ([PR #4](https://github.com/Andrel666/sparinghorse/pull/4)), rebuilt here, not merged.
+- **The new sessions reach your watch, cards and effort grades.** COROS and Suunto export the half finish
+  as a pace step and cruise intervals as repeated work and jog steps. The workout card shows the half
+  finish's heart-rate band, interpolated between the marathon and threshold bands, and grading uses that
+  same band; without heart rate it grades the finish against half-marathon pace. The heart-rate-led finish
+  remains marathon-only. Cruise cards and music keep each repetition and jog separate.
+
 ## [0.96.0] - 2026-11-26
 
 ### Added

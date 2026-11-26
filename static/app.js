@@ -858,7 +858,7 @@ async function toggleIgnore(id, on){
 // Phase label for the tile kicker — the plan is no longer re-base-only (an assertive road has no
 // re-base at all), so the week tag names its actual phase (same caution-era family as the log fix).
 const PHASEN={rebase:"re-base", base:"Base", build:"Build", peak:"Peak", taper:"Taper"};
-const KINDT={easy:"Easy run", long:"Long run", long_mp:"Long run · MP finish",
+const KINDT={easy:"Easy run", long:"Long run", long_mp:"Long run · MP finish", long_hm:"Long run · HM finish",
              interval:"Interval session", tempo:"Tempo run", race_pace:"Race-pace touch", race:"Race day"};   // §RACE · §TT3
 function plannedSession(s, easyPace){
   if(!s) return `<div class="planned muted" style="font-size:13px">${SH_READONLY
@@ -896,12 +896,13 @@ function plannedSession(s, easyPace){
   const noteParts=(noteSrc||"").split(" — ");
   const noteTxt=U.t((q&&noteParts.length>1)?noteParts.slice(0,-1).join(" — "):noteSrc);   // card replaces the cramped structure string
   // 0.60.2 — a note that only restates the title ("easy run" under "Easy run") is not a line
-  const ttlTxt=String(KINDT[s.kind]||s.kind+" run").replace(/<[^>]+>/g,"");
+  const title=isCruise(s)?"Cruise intervals":KINDT[s.kind]||s.kind+" run";
+  const ttlTxt=String(title).replace(/<[^>]+>/g,"");
   const noteLine=(noteTxt&&String(noteTxt).trim().toLowerCase()!==ttlTxt.toLowerCase()) ? `<div class="muted" style="font-size:12px;margin-top:6px">${esc(noteTxt)}</div>` : "";
   return `<div class="planned">
     <div class="mrow">
       <span class="rkick">${kick}</span>
-      <span class="ttl">${KINDT[s.kind]||esc(s.kind)+" run"}</span>
+      <span class="ttl">${esc(title)}</span>
     </div>
     ${/* SH-140 — the session's distance is the hero numeral; the facts row sits under it */""}
     ${metric("Distance", U.d(s.km), U.unit, "shero")}
@@ -1880,6 +1881,11 @@ function logLine(s,today,planLabel){
 // monitor, chart band and zones card share, so this card can't disagree with the verdicts); without
 // them (public view, or zones not loaded yet) it falls back to the plan's own generation-time pace
 // strings and shows no HR (H7 — heart-rate data never reaches the public read).
+function isCruise(s){
+  const reps=s.reps||[], work=reps.filter(r=>r.effort==="work");
+  return s.kind==="tempo"&&work.length>=2&&work.slice(1).every((r,i)=>
+    reps.slice(reps.indexOf(work[i])+1,reps.indexOf(r)).some(x=>x.effort==="recovery"));
+}
 function zrow(zone){ return ((ZONESD&&ZONESD.rows)||[]).find(r=>r.key===zone)||null; }
 function segPace(zone, rep){
   const r=zrow(zone);
@@ -1940,9 +1946,10 @@ function workoutCard(s, open){
       row("Then by heart rate",w0.zone,w0.minutes-g,0,w0,{dist:"—",pace:"free",hr:`≤ ${fin.hr_cap} bpm`});
       cue.push(`finish with ${w0.minutes}′: first ${g}′ no faster than ${mp}, then HR ≤ ${fin.hr_cap}`);
     }else{
-      row(s.kind==="long_mp"?`${w0.minutes}′ @ marathon pace to finish`:`${w0.minutes}′ steady @ ${w0.zone}`,
+      const finish=s.kind==="long_mp"?"marathon":s.kind==="long_hm"?"half-marathon":null;
+      row(finish?`${w0.minutes}′ @ ${finish} pace to finish`:`${w0.minutes}′ steady @ ${w0.zone}`,
           w0.zone,w0.minutes,w0.km,w0);
-      cue.push(s.kind==="long_mp"?`finish with ${w0.minutes}′ @ marathon pace`:`${w0.minutes}′ steady @ ${w0.zone} pace`);
+      cue.push(finish?`finish with ${w0.minutes}′ @ ${finish} pace`:`${w0.minutes}′ steady @ ${w0.zone} pace`);
     }
   }
   if(cd.length){ row("Cool-down · easy","easy",sum(cd,"minutes"),sum(cd,"km"),cd[0]); cue.push(`${sum(cd,"minutes")}′ easy`); }
@@ -1964,6 +1971,11 @@ function sessSummary(s){
     if(s.kind==='interval'&&work.length) return `${work.length}×${work[0].minutes}′ ${work[0].zone}`;
     if(s.kind==='progression'&&work.length) return `${U.d(s.km)}${U.k} · progression to ${work[work.length-1].zone}`;   // 0.63.3
     if(s.kind==='long_mp'){ const mp=work.find(r=>r.zone==='marathon'); return `long ${U.d(s.km)}${U.k} +${mp?mp.minutes:0}′ ${finishByHR(s)?"finish":"MP"}`; }
+    if(s.kind==='long_hm'){ const hm=work.find(r=>r.zone==='half'); return `long ${U.d(s.km)}${U.k} +${hm?hm.minutes:0}′ HM`; }
+    if(isCruise(s)){
+      const rec=s.reps.filter(r=>r.effort==='recovery');
+      return `${work.length}×${work[0].minutes}′ @ threshold${rec.length?` · ${rec[0].minutes}′ jog`:""}`;
+    }
     if((s.kind==='tempo'||s.kind==='race_pace')&&work.length) return `${U.d(s.km)}${U.k} · ${work.reduce((a,r)=>a+r.minutes,0)}′ ${work[0].zone}`;
   }
   // strides ride a specific run (the week's first short easy one) — say so on THAT line, where
@@ -2550,7 +2562,7 @@ function limSetOpen(el,open){
 }
 // SH-141 — This week on the laptop's first screen: the seven days, the totals, the shape figures and
 // the one limit that holds the week; under both columns, the week's limits as the full table.
-const KIND_SHORT={easy:"Easy",long:"Long",long_mp:"Long · MP",interval:"Intervals",tempo:"Tempo",race_pace:"Race pace",race:"Race",progression:"Progression"};
+const KIND_SHORT={easy:"Easy",long:"Long",long_mp:"Long · MP",long_hm:"Long · HM",interval:"Intervals",tempo:"Tempo",race_pace:"Race pace",race:"Race",progression:"Progression"};
 let FV_LIM_OPEN=null;
 function renderThisWeek(it, today){
   const host=$("#thisweek"), lims=$("#fvlimits"), h=$("#h-week");

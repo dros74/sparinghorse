@@ -425,14 +425,20 @@ Watch for:
   most layouts) with ten easy minutes before it and easy running after. It replaces that day's easy
   running at the same training load, so the rest of the week does not change, and its length is what
   the polarized floor of easy running allows (about 25 minutes on a 75 km week). The last quality week
-  before the taper does not carry it. Meanwhile the marathon-pace long-run segment **grows week over week at
-  constant speed** (longer, not faster) and Peak pivots to resilience: the long fast run is the workout.
-  With a Manual LTHR set, this finish runs by heart rate: the first 5 minutes no faster than marathon
-  pace, then up to 98 % of your LTHR, with the pace free. The plan's distance for the finish is still
-  worked out at marathon pace, so you may finish a little short of the card's kilometres while running
-  every minute.
-  The conservative regime keeps its gentler classic mix; only the tags show. An eased or fatigue-capped
-  session loses its chip: a session that no longer happens builds nothing.
+  before the taper does not carry it. On a 10 km or 5 km plan the weeks without that run carry **cruise
+  intervals** on the same day instead: 8-minute repetitions at threshold pace with 2-minute easy jogs,
+  inside the same easy run and at the same training load. Their long run stays easy. The conservative
+  regime lays cruise intervals in every 10 km and 5 km quality week.
+  On a half-marathon plan the long-run segment finishes at **half-marathon pace, by pace**. It grows week
+  over week at constant speed, capped at the smaller of 10 % of the week's planned kilometres, converted
+  to minutes at that pace, and 35 minutes. On a marathon plan the marathon-pace segment **grows week over
+  week at constant speed** (longer, not faster) and Peak pivots to resilience: the long fast run is the
+  workout. With a Manual LTHR set, the marathon finish runs by heart rate: the first 5 minutes no faster
+  than marathon pace, then up to 98 % of your LTHR, with the pace free. The plan's distance for that finish
+  is still worked out at marathon pace, so you may finish a little short of the card's kilometres while
+  running every minute. The heart-rate-led finish stays marathon-only.
+  The conservative regime otherwise keeps its gentler classic mix; only the tags show. An eased or
+  fatigue-capped session loses its chip: a session that no longer happens builds nothing.
 
 **A deload that is not owed.** The plan lays a down week every fourth week to absorb the
 block before it. If the block was not run (a work trip, a cold) that deload is not owed,
@@ -488,8 +494,10 @@ marathon has no build of its own (a few weeks between the races). In the asserti
 holds back stay on the week's easy runs, so the week's load does not change, and the week card shows a "long run
 at its limit" badge. The conservative plan holds the long run and every easy run to a shorter race's limit and adds no run day, so what
 the runs cannot carry is held back and the week shows a "runs at the long-run limit" chip with the kilometres
-held. It does not size the week, so it never appears as the limit that holds it. In a race week the long-run step reads the
-longest *training* bout; the race distance is the goal, not a step. The conservative regime lists only the
+held. It does not size the week, so it never appears as the limit that holds it. When every run on such a
+week sits at the race's time limit, none is longer than the others and the card says **"no long run this
+week"**. In a race week the long-run step reads the longest *training* bout; the race distance is the goal,
+not a step. The conservative regime lists only the
 load ratio: its biomechanical governors are dormant there. Today carries the same binding limit under the
 why-line.
 

@@ -53,7 +53,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.96.0"
+ENGINE_VERSION = "0.97.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -796,6 +796,42 @@ LT1_5K_FRAC = 0.80         # Davis: LT1 velocity ≈ 80% of 5k velocity → LT1 
 MARATHON_PACE_FRAC = 0.81  # fraction of vVO2max at marathon pace — ONE definition, shared by the
                            # displayed zone grid (rounded to sec/km) and §FT1's speed axis (unrounded,
                            # §33f-11): the two must never drift apart, they describe the same pace
+HALF_PACE_FRAC = 0.85
+HALF_FINISH_MAX_MIN = 35
+THRESHOLD_PACE_FRAC = 0.88
+CRUISE_REP_MIN = 8
+CRUISE_JOG_MIN = 2
+
+# §RF — THE LONG RUN'S FINISH FOLLOWS THE RACE THE WEEK BUILDS TOWARD. The same resolved `race_type`
+# stamp that sets §LRDIST's limit chooses the finish, so a build that runs on to a later marathon keeps
+# the marathon prescription and every other road is untouched. The first ruling: a half build
+# keeps the marathon finish's weeks and progression, but runs and prices that finish at half pace. Its
+# TRIMP and eq-km prices interpolate between the existing marathon and threshold endpoints by pace
+# fraction; recalibrating either endpoint therefore moves the half with it. The half zone stays OUT of
+# HARD_ZONES: like marathon pace, it sits below threshold and is specific rather than polarized-hard work.
+# The second ruling: a 10 km or 5 km quality week drops the attached finish before the easy budget
+# is split. Its former load stays easy, while the §ROT day carries cruise intervals instead. Assertive
+# weeks take them at EVEN rotation positions (odd positions keep the continuous threshold run); caution
+# takes them on every week that used to lay the finish. The same four clips, day choice, TRIMP-neutral
+# carve, race exclusions and eq ceiling apply. Work is whole CRUISE_REP_MIN reps separated by
+# CRUISE_JOG_MIN jogs, with a full cool-down; fewer than two reps leaves the day easy. `rot` remains
+# the assertive rotation position alone: a caution cruise is recognised by its repeated work and
+# recovery blocks, so §H2 and the week-eq check can un-carve it before stripping any other quality.
+# A pulled deload re-seats the rotation and then resolves the moved week's finish and intent again.
+# The half finish takes the smallest of its scheduled minutes, DAVIS_THU_T_SHARE of the shape's
+# week km at half pace, and HALF_FINISH_MAX_MIN. The shape's km are known before the week is split,
+# unlike the laid km, so this cap cannot feed back into its own basis. The finish's unused TRIMP
+# stays in the easy budget; the governor's week charge does not move. The absolute cap is a
+# judgement on the conservative side of fast-finish long-run practice.
+# On a runs-ceiling-bound 10 km or 5 km week, polarized room alone can otherwise refuse the whole
+# threshold carve. When every other clip, the day and the week-eq ceiling admit the minimum carve,
+# whole VO₂ work reps come off until it fits, with their TRIMP returned to that session's easy
+# cool-down. Fewer than two remaining VO₂ reps vetoes the adjustment. A shorter-race week whose
+# runs all sit at that race's time limit keeps the "no long run this week" label: none is the long run.
+_HALF_INTERP = ((HALF_PACE_FRAC - MARATHON_PACE_FRAC)
+                / (THRESHOLD_PACE_FRAC - MARATHON_PACE_FRAC))
+TRIMP_PER_MIN["half"] = (TRIMP_PER_MIN["marathon"] + _HALF_INTERP
+                         * (TRIMP_PER_MIN["threshold"] - TRIMP_PER_MIN["marathon"]))
 
 # (§FORM1 2026-08-18 — the §6e banked-week machinery is GONE: graduation, the earned volume lift,
 # the 6th-run unlock, and the regime's banked-streak clause all judged plan OBEDIENCE, not the body.
@@ -890,7 +926,7 @@ def pace_zones(vo2max):
     # Both are fractions of vVO2max, so they track fitness like the rest of the grid (easy < lt1 < marathon).
     frac = {"easy": 0.70, "easy_top": EASY_PACE_FRAC,
             "lt1": V5K_VVO2MAX_FRAC * LT1_5K_FRAC, "p5k": V5K_VVO2MAX_FRAC,
-            "marathon": MARATHON_PACE_FRAC, "threshold": 0.88, "interval": 0.97}
+            "marathon": MARATHON_PACE_FRAC, "threshold": THRESHOLD_PACE_FRAC, "interval": 0.97}
     return {k: round(1000.0 / (vv * f) * 60) for k, f in frac.items()}  # sec/km
 
 
@@ -1642,7 +1678,7 @@ def _av_keep(lay, t, av_days, av_frac, breaches):
         return 1.0
     sessions, _ = lay(t)
     runs = [s for s in sessions if (s.get("km") or 0) > 0 and s.get("kind") not in ("rest", "race")]
-    if len(runs) != 1 or runs[0].get("kind") not in ("long", "long_mp", "easy"):
+    if len(runs) != 1 or runs[0].get("kind") not in ("long", "long_mp", "long_hm", "easy"):
         return av_frac
     home, home_dt = lay(t, days_override=None, av_blocked=None)
     return av_frac if breaches(home, home_dt, t) else 1.0
@@ -1913,6 +1949,8 @@ def _ladder_shares(n):
 # slice to easy, reusing the §H2 mechanism) rather than hard-gating. Re-calibrate when the corpus grows a
 # real fast-session/injury history. A biomechanical jump-cap that flanks the ACWR gate.
 EQ_KM_FACTOR = {"easy": 1.0, "long": 1.0, "marathon": 1.4, "threshold": 2.5, "interval": 3.5}
+EQ_KM_FACTOR["half"] = (EQ_KM_FACTOR["marathon"] + _HALF_INTERP
+                        * (EQ_KM_FACTOR["threshold"] - EQ_KM_FACTOR["marathon"]))
 BIO_EQ_STEP = 1.30          # max weekly eq_km jump vs the trailing-window max (the soft biomechanical ceiling)
 BIO_EQ_WINDOW = 4           # trailing weeks whose MAX eq_km sets the biomechanical (chronic) baseline
 # §PRO17 — the SAME biomechanical step, applied at SESSION grain: no prescribed session's eq_km may
@@ -1963,7 +2001,8 @@ HARD_ZONES = ("threshold", "interval")  # zones that count toward the "hard" (po
 # faster"). Caution keeps the legacy shapes byte-identical: the component periodization is earned the
 # same way every other assertive lever is.
 COMPONENT_BY_KIND = {      # primary component per session kind (quality + the plain long run)
-    "interval": "vo2max", "tempo": "ssmax", "race_pace": "ssmax", "long_mp": "resilience", "long": "economy"}
+    "interval": "vo2max", "tempo": "ssmax", "race_pace": "ssmax",
+    "long_mp": "resilience", "long_hm": "resilience", "long": "economy"}
 DAVIS_BASE_VO2_FRAC = 0.05   # Base (assertive): the quality slot becomes a SHORT VO₂ touch. Halved
                              # from the tempo slot's .10 (calibrated 2026-07-04 on my live corpus):
                              # during the steep post-restart volume rebuild the ramp-back week's plain
@@ -2056,11 +2095,87 @@ def _thu_spec(r):
             "carve": True, "label": "threshold run", "component": "ssmax", "rot": r}
 
 
-def _specific_intent(phase, thr):
-    """§ROT — the intent sentence of an assertive Build/Peak building week; `thr` names the threshold run."""
-    tail = "VO₂ maintenance + a threshold run" if thr else "VO₂ maintenance"
+def _cruise_spec(r=None):
+    """§RF — cruise intervals on a shorter-race week without the continuous threshold run."""
+    spec = {"kind": "tempo", "zone": "threshold", "frac": DAVIS_THU_FRAC, "structure": "cruise",
+            "carve": True, "label": "cruise intervals", "component": "ssmax"}
+    if r is not None:
+        spec["rot"] = r
+    return spec
+
+
+def _is_carved(sess):
+    """§ROT/§RF — an assertive carve has a rotation position; a caution cruise has its exact rep/jog shape."""
+    if sess.get("rot") is not None:
+        return True
+    reps = sess.get("reps") or []
+    work = [r for r in reps if r.get("effort") == "work" and r.get("zone") == "threshold"]
+    recovery = [r for r in reps if r.get("effort") == "recovery"]
+    return (sess.get("kind") == "tempo" and len(work) >= 2
+            and all(r.get("minutes") == CRUISE_REP_MIN for r in work)
+            and len(recovery) == len(work) - 1
+            and all(r.get("minutes") == CRUISE_JOG_MIN and r.get("zone") == "easy" for r in recovery))
+
+
+def _specific_intent(phase, thr, race_type=None, cruise=None):
+    """§ROT/§RF — an assertive Build/Peak intent; None/marathon keeps the legacy sentence."""
+    t = str(race_type or "").lower()
+    cruise = t in ("10k", "5k") and not thr if cruise is None else cruise
+    tail = "VO₂ maintenance" + (" + a threshold run" if thr else " + cruise intervals" if cruise else "")
+    if t == "half":
+        return (f"Peak — half-marathon-specific: long-fast resilience + {tail}" if phase == "peak"
+                else f"Supportive — growing HM work + {tail}")
+    if t in ("10k", "5k"):
+        return (f"Peak — {_LRDIST_NAME[t]}-specific: {tail}" if phase == "peak"
+                else f"Build — {_LRDIST_NAME[t]}-specific: {tail}")
     return (f"Peak — marathon-specific: long-fast resilience + {tail}" if phase == "peak"
             else f"Supportive — growing MP work + {tail}")
+
+
+def _race_finish_week(wk):
+    """§RF — resolve the attached finish from the same week stamp §LRDIST reads. Called at the lay's
+    entry and after re-seating; a shorter-race quality week is still recognizable after its old finish
+    spec has gone, and repeated calls neither duplicate a cruise nor restore a removed finish."""
+    t = str(wk.get("race_type") or "").lower()
+    if t not in ("half", "10k", "5k"):
+        return wk
+    quality = wk.get("quality") or []
+    mid = next((q for q in quality if q.get("kind") == "interval"), None)
+    finish = next((q for q in quality if q.get("attach") == "long"
+                   and q.get("kind") in ("long_mp", "long_hm")), None)
+    assertive = mid is not None and mid.get("rot") is not None
+    if assertive:
+        thr = any(q.get("carve") and q.get("structure") == "continuous" for q in quality)
+        wk["intent"] = _specific_intent(wk.get("phase"), thr, t)
+    if t == "half":
+        if finish is not None and finish.get("kind") == "long_mp":
+            label = finish.get("label", "long run")
+            if "half-marathon-pace" not in label:
+                label = label.replace("marathon-pace", "half-marathon-pace")
+            wk["quality"] = [dict(q, kind="long_hm", zone="half", label=label.replace("MP", "HM"))
+                             if q is finish else q for q in quality]
+        if not assertive and wk.get("intent"):
+            intent = wk["intent"]
+            if "half-marathon-specific" not in intent:
+                intent = intent.replace("marathon-specific", "half-marathon-specific")
+            intent = intent.replace("growing MP work", "growing HM work")
+            if "half-marathon-pace long run" not in intent:
+                intent = intent.replace("marathon-pace long run", "half-marathon-pace long run")
+            wk["intent"] = intent
+        return wk
+    if (mid is None and finish is None) or (finish is None and wk.get("phase") not in ("build", "peak")):
+        return wk
+
+    rot = mid.get("rot") if mid is not None else None
+    wk["quality"] = [q for q in quality if q is not finish and q.get("structure") != "cruise"]
+    if not assertive or rot % 2 == 0:
+        wk["quality"].insert(1 if wk["quality"] else 0, _cruise_spec(rot))
+    if not assertive:
+        intent = wk.get("intent") or ""
+        intent = intent.replace("marathon-pace long run", "cruise intervals")
+        intent = intent.replace("race-pace long run + sharpening", "cruise intervals + sharpening")
+        wk["intent"] = intent
+    return wk
 
 
 def _reseat_specific(shape, start=0):
@@ -2077,7 +2192,8 @@ def _reseat_specific(shape, start=0):
             rest = [q for q in w["quality"][1:] if not q.get("carve")]
             w["quality"] = ([_specific_mid(r, peak=w.get("phase") == "peak")]
                             + ([_thu_spec(r)] if r % 2 else []) + rest)
-            w["intent"] = _specific_intent(w.get("phase"), r % 2 == 1)
+            w["intent"] = _specific_intent(w.get("phase"), r % 2 == 1, w.get("race_type"))
+            _race_finish_week(w)             # §RF — the moved week keeps its own finish and cruise
 
 
 DAVIS_BUILD_MP_START, DAVIS_BUILD_MP_END = 0.07, 0.10   # MP finish grows across Build's non-down weeks
@@ -2586,20 +2702,21 @@ def _build_quality(spec, work_trimp, start_date, dow, zones, easy_pace_sec):
 
 
 def _build_long_mp(date, easy_trimp, work_trimp, spec, zones, easy_pace_sec):
-    """§6f Step D — a long run with a MARATHON-PACE finish: an easy aerobic base then a MP segment.
-    The MP work is part of the week's quality budget (the polarized hard slice); the easy base is the
-    long run's normal easy allotment (`easy_trimp`). The easy base counts as easy, the MP rep as
-    work, so the polarized accounting (work ≤ cap) treats this like any other quality session."""
-    zone = spec["zone"]                                   # "marathon"
+    """§6f Step D / §RF — a long run's easy aerobic base, then its race-specific finish. Marathon
+    keeps the legacy kind and words; the half opts into `long_hm`, leaving marathon-only HR handling off."""
+    zone = spec["zone"]
+    kind = spec.get("kind", "long_mp")
     zpace = (zones or {}).get(zone) or easy_pace_sec
     per_min_zone = trimp_per_min(zone)
     base_min = max(1, round(easy_trimp / EASY_TRIMP_PER_MIN))
-    mp_min = max(1, round(work_trimp / per_min_zone))
+    finish_min = max(1, round(work_trimp / per_min_zone))
+    full = "half-marathon" if zone == "half" else "marathon"
+    short = "HM" if zone == "half" else "MP"
     reps = [_qblock("easy_base", "easy", base_min, easy_pace_sec, "easy aerobic base"),
-            _qblock("work", zone, mp_min, zpace, f"{mp_min}min @ marathon pace finish")]
-    note = f"{spec.get('label', 'long run')} — {base_min}min easy base + {mp_min}min @ MP finish"
-    sess = _session_from_reps(date, "long_mp", zone, zpace, reps, note)
-    sess["component"] = spec.get("component") or COMPONENT_BY_KIND["long_mp"]   # §T2 component tag
+            _qblock("work", zone, finish_min, zpace, f"{finish_min}min @ {full} pace finish")]
+    note = f"{spec.get('label', 'long run')} — {base_min}min easy base + {finish_min}min @ {short} finish"
+    sess = _session_from_reps(date, kind, zone, zpace, reps, note)
+    sess["component"] = spec.get("component") or COMPONENT_BY_KIND[kind]   # §T2 component tag
     return sess
 
 
@@ -2688,7 +2805,7 @@ def _place_race(sessions, day_trimps, race, week_start, easy_pace_sec=None, stri
         # §ROT — a carved threshold run is an easy day with a block cut into it: the run-up loses the
         # block and keeps the easy run (same TRIMP), as the week without the run would have laid it.
         # Clearing it whole deleted the easy load too (a Saturday tune-up took 117.7 TRIMP off 19 Oct).
-        _back = ({id(x): _uncarve(x, easy_pace_sec, strides=strides) for x in _win if x.get("rot") is not None}
+        _back = ({id(x): _uncarve(x, easy_pace_sec, strides=strides) for x in _win if _is_carved(x)}
                  if easy_pace_sec else {})
         cleared = [x for x in _win if id(x) not in _back]
         if cleared or _back:
@@ -2785,27 +2902,109 @@ def _carve_threshold(spec, sessions, day_trimps, start_monday, week_trimp, long_
                    int(DAVIS_THU_T_SHARE * week_km * zpace / 60.0))
     if max_min is not None:
         work_min = min(work_min, int(max_min))
+    cruise = spec.get("structure") == "cruise"
+    if cruise:
+        n = work_min // CRUISE_REP_MIN
+        while n >= 2 and ((QUALITY_WU_MIN + QUALITY_CD_MIN) * EASY_TRIMP_PER_MIN
+                          + n * CRUISE_REP_MIN * rate
+                          + (n - 1) * CRUISE_JOG_MIN * EASY_TRIMP_PER_MIN) > day_tr + 1e-9:
+            n -= 1                             # §RF — the jogs cannot consume the full cool-down
+        work_min = n * CRUISE_REP_MIN if n >= 2 else 0
 
     def _build(w):
-        reps = [_qblock("warmup", "easy", QUALITY_WU_MIN, easy_pace_sec, "easy warm-up"),
-                _qblock("work", zone, w, zpace, f"{w}min continuous @ {zone}")]
-        cd_tr = round(day_tr - reps[0]["trimp"] - reps[1]["trimp"], 1)
+        reps = [_qblock("warmup", "easy", QUALITY_WU_MIN, easy_pace_sec, "easy warm-up")]
+        if cruise:
+            n = w // CRUISE_REP_MIN
+            for i in range(n):
+                reps.append(_qblock("work", zone, CRUISE_REP_MIN, zpace,
+                                    f"{CRUISE_REP_MIN}min @ {zone}"))
+                if i < n - 1:
+                    reps.append(_qblock("recovery", "easy", CRUISE_JOG_MIN, easy_pace_sec,
+                                        "easy jog recovery"))
+            desc = (f"{n}×{CRUISE_REP_MIN}min @ {zone} w/ {CRUISE_JOG_MIN}min jog")
+        else:
+            reps.append(_qblock("work", zone, w, zpace, f"{w}min continuous @ {zone}"))
+            desc = f"{w}min @ {zone}"
+        cd_tr = round(day_tr - sum(r["trimp"] for r in reps), 1)
         cd = _qblock("cooldown", "easy", round(cd_tr / EASY_TRIMP_PER_MIN), easy_pace_sec,
                      "easy to the end of the run")
         cd["trimp"] = cd_tr                    # the day keeps its TRIMP to the decimal
         reps.append(cd)
-        note = (f"{spec.get('label', spec['kind'])} — {QUALITY_WU_MIN}min easy wu + {w}min @ {zone} + "
+        note = (f"{spec.get('label', spec['kind'])} — {QUALITY_WU_MIN}min easy wu + {desc} + "
                 f"{cd['minutes']}min easy to finish")
         out = _session_from_reps(target["date"], spec["kind"], zone, zpace, reps, note)
         out["trimp"] = day_tr
         out["component"] = spec.get("component") or COMPONENT_BY_KIND.get(spec["kind"])
-        out["rot"] = spec["rot"]               # §ROT — `_bout_eq_km` and `_uncarve` read it
+        if spec.get("rot") is not None:
+            out["rot"] = spec["rot"]            # §ROT — only an assertive rotation position
         for k in ("rest_gated", "rest_shed_km", "limit_shed_km", "cap_held"):   # a week-level marker riding this run stays on it
             if k in target:
                 out[k] = target[k]
         return out
 
     _eq_rest = (_week_eq_km(sessions) - _session_eq_km(target)) if eq_cap is not None else None
+    _min_work = 2 * CRUISE_REP_MIN if cruise else DAVIS_THU_MIN_MIN
+    _other_min = min(int(spec["frac"] * (basis_trimp or week_trimp) / rate),
+                     int((day_tr - (QUALITY_WU_MIN + QUALITY_CD_MIN) * EASY_TRIMP_PER_MIN) / rate),
+                     int(DAVIS_THU_T_SHARE * week_km * zpace / 60.0))
+    if max_min is not None:
+        _other_min = min(_other_min, int(max_min))
+    _day_fits = ((QUALITY_WU_MIN + QUALITY_CD_MIN) * EASY_TRIMP_PER_MIN
+                 + _min_work * rate
+                 + (2 * CRUISE_JOG_MIN * EASY_TRIMP_PER_MIN if cruise else 0.0)) <= day_tr + 1e-9
+    if (spec.get("_make_room") and int(room / rate) < _min_work
+            and _other_min >= _min_work and _day_fits):
+        _probe = _build(_min_work)
+        _probe_eq = (_eq_rest is None
+                     or _eq_rest + _session_eq_km(_probe) <= eq_cap + 1e-9)
+        _iv = next((x for x in sessions if x.get("kind") == "interval"
+                    and x.get("zone") == "interval"), None)
+        _work = [r for r in (_iv or {}).get("reps", [])
+                 if r.get("effort") == "work" and r.get("zone") == "interval"]
+        _drop = (math.ceil((_min_work * rate - room - 1e-9) / _work[0]["trimp"])
+                 if _work and _min_work * rate > room else 0)
+        if _probe_eq and _work and 2 <= len(_work) - _drop < len(_work):
+            _keep = _work[:len(_work) - _drop]
+            _rec = [r for r in _iv["reps"] if r.get("effort") == "recovery"]
+            _reps = [_iv["reps"][0]]
+            for _i, _r in enumerate(_keep):
+                _reps.append(_r)
+                if _i < len(_keep) - 1:
+                    _reps.append(_rec[_i])
+            _cd_tr = round(_iv["trimp"] - sum(r["trimp"] for r in _reps), 1)
+            _cd = _qblock("cooldown", "easy", round(_cd_tr / EASY_TRIMP_PER_MIN),
+                          easy_pace_sec, "easy cool-down")
+            _cd["trimp"] = _cd_tr                    # §RF — the VO₂ day keeps its TRIMP
+            _reps.append(_cd)
+            _desc = f"{len(_keep)}×{_keep[0]['minutes']}min @ interval"
+            if len(_keep) > 1:
+                _desc += f" w/ {_rec[0]['minutes']}min jog"
+            _label = _iv.get("note", "VO₂ intervals").split(" — ", 1)[0]
+            _note = (f"{_label} — {QUALITY_WU_MIN}min easy wu + {_desc} + "
+                     f"{_cd['minutes']}min easy cd")
+            _new = dict(_iv, reps=_reps, note=_note, trimp=_iv["trimp"],
+                        km=round(sum(r["km"] for r in _reps), 1),
+                        minutes=sum(r["minutes"] for r in _reps))
+            _candidate = [_new if x is _iv else x for x in sessions]
+            _hard2 = sum(r["trimp"] for x in _candidate for r in (x.get("reps") or [])
+                         if r.get("effort") == "work" and r.get("zone") in HARD_ZONES)
+            _room2 = (1.0 - POLARIZED_EASY_MIN) * sum(day_trimps.values()) - _hard2 - 0.1
+            _week_km2 = sum((x.get("km") or 0.0) for x in _candidate)
+            _other2 = min(_other_min, int(DAVIS_THU_T_SHARE * _week_km2 * zpace / 60.0))
+            _eq_rest2 = ((_week_eq_km(_candidate) - _session_eq_km(target))
+                         if eq_cap is not None else None)
+            _probe_eq2 = (_eq_rest2 is None
+                          or _eq_rest2 + _session_eq_km(_probe) <= eq_cap + 1e-9)
+            if int(_room2 / rate) >= _min_work and _other2 >= _min_work and _probe_eq2:
+                sessions, _eq_rest, work_min = _candidate, _eq_rest2, _min_work
+    if cruise:
+        n = work_min // CRUISE_REP_MIN
+        while n >= 2:
+            sess = _build(n * CRUISE_REP_MIN)
+            if _eq_rest is None or _eq_rest + _session_eq_km(sess) <= eq_cap + 1e-9:
+                return [sess if x is target else x for x in sessions]
+            n -= 1                             # §3.1 — the week ceiling: one fewer rep, or none
+        return sessions
     while work_min >= DAVIS_THU_MIN_MIN:
         sess = _build(work_min)
         if _eq_rest is None or _eq_rest + _session_eq_km(sess) <= eq_cap + 1e-9:
@@ -2815,25 +3014,31 @@ def _carve_threshold(spec, sessions, day_trimps, start_monday, week_trimp, long_
 
 
 def _rot_intent(week):
-    """§ROT — a week whose shape asked for the threshold run but whose sessions carry none (the block fell
-    under DAVIS_THU_MIN_MIN, no day qualified, §H2 un-carved it) does not name the run in its intent.
-    Measured on the cold-start golden: three 36–47 km Build weeks said "+ a threshold run" and laid an
-    easy Thursday. A forced deload keeps its own sentence."""
+    """§ROT/§RF — a week whose carve did not lay (too little work, no qualifying day, or §H2 un-carved
+    it) does not name the threshold run or cruise intervals in its intent. A forced deload keeps its sentence."""
+    quality = week.get("quality") or []
     if (week.get("deload_forced") or _is_down(week)
-            or not any(q.get("carve") for q in (week.get("quality") or []))
-            or any(x.get("rot") is not None and x.get("kind") == "tempo" for x in (week.get("sessions") or []))):
+            or not any(q.get("carve") for q in quality)
+            or any(_is_carved(x) and x.get("kind") == "tempo" for x in (week.get("sessions") or []))):
         return week
-    week["intent"] = _specific_intent(_week_phase(week), False)
+    mid = next((q for q in quality if q.get("kind") == "interval"), None)
+    if mid is not None and mid.get("rot") is not None:
+        week["intent"] = _specific_intent(_week_phase(week), False,
+                                          week.get("race_type"), cruise=False)
+    else:
+        week["intent"] = (week.get("intent") or "").replace(" + a threshold run", "")
+        week["intent"] = week["intent"].replace(" + cruise intervals", "")
+        week["intent"] = week["intent"].replace("cruise intervals + sharpening", "sharpening")
     return week
 
 
 def _uncarve(sess, easy_pace_sec, strides=0):
-    """§ROT — the easy run a threshold run was carved from: same day, same TRIMP, laid the way
-    `_distribute_week` lays an easy run (whole minutes, km off the minutes). `strides` puts back the
-    strides the run displaced (the caller passes the week's count when no other run carries them); an
-    "eased — " note and a week-level marker riding the run are kept. Sessions without `rot` pass through;
-    one a check-in already turned easy only loses the marker."""
-    if sess.get("rot") is None:
+    """§ROT/§RF — the easy run a threshold run or cruise was carved from: same day, same TRIMP, laid
+    the way `_distribute_week` lays an easy run (whole minutes, km off the minutes). `strides` puts back
+    the strides the run displaced (the caller passes the week's count when no other run carries them); an
+    "eased — " note and a week-level marker riding the run are kept. Sessions without a carve marker
+    pass through; an assertive one a check-in already turned easy only loses `rot`."""
+    if not _is_carved(sess):
         return sess
     if sess.get("kind") != "tempo":
         return {k: v for k, v in sess.items() if k != "rot"}
@@ -2866,10 +3071,10 @@ def _uncarve_eased(sessions, adjust, wk, easy_pace_sec):
     km. Measured before: an easy-only check-in on 22 Oct left `easy` 10.1 km still carrying `rot`,
     without strides, under an intent naming the run."""
     lo, hi = (adjust or {}).get("applies_from"), (adjust or {}).get("applies_until")
-    if not lo or not hi or not any(x.get("rot") is not None and lo <= x["date"] <= hi for x in sessions):
+    if not lo or not hi or not any(_is_carved(x) and lo <= x["date"] <= hi for x in sessions):
         return sessions
     n = _displaced_strides(wk, sessions)
-    return [(_uncarve(x, easy_pace_sec, strides=n) if (x.get("rot") is not None and lo <= x["date"] <= hi)
+    return [(_uncarve(x, easy_pace_sec, strides=n) if (_is_carved(x) and lo <= x["date"] <= hi)
              else x) for x in sessions]
 
 
@@ -2943,6 +3148,11 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     `jr_shed` lays the week again with every short day shed. `cap_room` (SH-142, the §6o remainder
     only) is how many run days the remainder may hold under the athlete's ceiling, the runs already
     done counted. Returns (sessions, day_trimps)."""
+    _race_finish_week(wk)
+    if zones and any(q.get("kind") == "long_hm" for q in (wk.get("quality") or [])):
+        zones = dict(zones)                       # §RF — local only: a marathon plan publishes no half key
+        if zones.get("marathon"):
+            zones["half"] = round(zones["marathon"] * MARATHON_PACE_FRAC / HALF_PACE_FRAC)
     from datetime import timedelta
     days = (list(days_override) if days_override is not None
             else list(_run_days(_cap_runs(_relay_runs or wk["runs"]))))     # SH-142 — the ceiling
@@ -3078,6 +3288,11 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
         day_trimps[sess["date"]] = day_trimps.get(sess["date"], 0.0) + sess["trimp"]
 
     mp_work = week_trimp * long_q["frac"] if long_q else 0.0
+    if long_q and long_q.get("zone") == "half":
+        _half_pace = (zones or {}).get("half") or easy_pace_sec
+        _half_cap = min(HALF_FINISH_MAX_MIN,
+                        int(DAVIS_THU_T_SHARE * wk["km"] * _half_pace / 60.0))
+        mp_work = min(mp_work, _half_cap * trimp_per_min("half"))   # §RF — the rest stays easy
     easy_budget = max(0.0, week_trimp - mid_total - mp_work)   # → easy runs + the long-run easy base
 
     # easy + long runs over the remaining slots — long gets the weighted share (capped so a single
@@ -3786,7 +4001,10 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # without it, and the run then fits inside that week's eq ceiling or is not laid. A remainder lay
     # (`free_from`) carves only on the day the full lay carved (`carve_pin`), never a second day.
     if carve and carve_q and zones and (carve_pin is not None or free_from is None):
-        sessions = _carve_threshold(carve_q[0], sessions, day_trimps, start_monday, week_trimp,
+        _carve_spec = (dict(carve_q[0], _make_room=True)
+                       if _cap_bind and str(wk.get("race_type") or "").lower() in ("10k", "5k")
+                       else carve_q[0])
+        sessions = _carve_threshold(_carve_spec, sessions, day_trimps, start_monday, week_trimp,
                                     days[long_idx], zones, easy_pace_sec, pin=carve_pin,
                                     eq_cap=carve_eq_cap, basis_trimp=carve_basis, max_min=carve_max_min,
                                     race_offs=carve_race_offs)
@@ -4099,7 +4317,7 @@ def _lay_peak_day(start, dt, projection):
 def _move_lay_session(sessions, dt, source, target):
     session_i = next((i for i, s in enumerate(sessions) if s["date"] == source
                       and not (s.get("kind") or "").startswith("long")
-                      and s.get("rot") is None and not s.get("race")), None)
+                      and not _is_carved(s) and not s.get("race")), None)
     occupied = any(s["date"] == target and (s.get("km") or 0) > 0 and s.get("kind") != "rest"
                    for s in sessions)
     if session_i is None or occupied:
@@ -4135,7 +4353,7 @@ def _lay_swap_peak(original, total, breaches, swap):
         day = _lay_peak_day(start, dt, projection)
         victims = [s for s in sessions if s["date"] == day and (s.get("km") or 0) > 0
                    and not (s.get("kind") or "").startswith("long")
-                   and s.get("rot") is None and not s.get("race")]
+                   and not _is_carved(s) and not s.get("race")]
         if day is None or not victims or (adjust_lo and adjust_lo <= day <= adjust_hi):
             return None
         victim = victims[0]
@@ -4600,7 +4818,7 @@ def _long_max_read(sessions, fresh=None, wk=None):
 
 
 def _week_long_km(sessions):
-    """§PRO9 — the longest single run (km) in a finalized week's sessions (long/long_mp/easy all count;
+    """§PRO9 — the longest single run (km) in a finalized week's sessions (long/finish/easy all count;
     the biomechanical lever is the actual longest run, whatever it's labelled). 0.0 if none."""
     return max((s.get("km") or 0.0) for s in (sessions or [])) if sessions else 0.0
 
@@ -4670,11 +4888,11 @@ def _bout_eq_km(sess):
     it never carries the 3.5 anchor: measured on my own data the seed reads [14.61, 13.54, 17.81,
     13.93] against long runs of [11.3, 10.1, 12.3, 13.6] km — the long runs, at ~1.3 apiece. It is
     already the largest sustained bout. Filtering there would be filtering something that is not there.
-    §ROT — the Build/Peak threshold run (the one session carrying `rot`) is exempt for the same reason:
+    §ROT/§RF — the Build/Peak threshold run and either regime's cruise are exempt for the same reason:
     a session sized as a share of the week, which the step built for the long run would otherwise
     govern. The §3.1 week ceiling still prices its threshold km.
     """
-    return 0.0 if (sess.get("kind") == "interval" or sess.get("rot") is not None) else _session_eq_km(sess)
+    return 0.0 if (sess.get("kind") == "interval" or _is_carved(sess)) else _session_eq_km(sess)
 
 
 def _week_eq_km(sessions):
@@ -5178,7 +5396,7 @@ def _mark_load_integrity(w, zones):
     NO LOAD — it never fights what the safety governor decided; it only tells the truth about the clip.
     Down AND taper/race weeks are exempt (deliberately light — a short long run there is the plan
     working, not a cap; flagging it would be a FALSE fatigue attribution, the opposite of honest).
-    Quality long runs (long_mp) are left alone: their structure is governed elsewhere. Mutates + returns w.
+    Quality long runs (long_mp/long_hm) are left alone: their structure is governed elsewhere. Mutates + returns w.
 
     §PRO21 — the km floor above catches a long run clipped to a STUB. A long run can also stop being
     one WITHOUT shrinking at all: when the week's budget pushes every easy day up to the same ceiling,
@@ -5931,7 +6149,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
             _mon_chosen = _full_trimp      # Monday's `chosen`: the budget `full` is laid at (SH-103)
             full = _uncarve_eased(full, adjust, wk, easy_pace_sec)   # §ROT — as Monday's lay does
-            if zones and not forced_deload and any(x.get("rot") is not None for x in full):
+            if zones and not forced_deload and any(_is_carved(x) for x in full):
                 # §ROT — `full` is Monday's lay, so it takes Monday's un-carve decision too (§H2 below:
                 # the check-in applied, then the floor). Everything downstream reads `full` — the
                 # §DAYSHARE copies, the q_ahead pins, and the re-laid elapsed day of a run-today, which
@@ -5959,7 +6177,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 _r_bio_over = bool(_bio_cap and not _r_breach and not _r_eroded
                                    and _week_eq_km(_fs) > _bio_cap
                                    and sum((s.get("km") or 0.0) for s in _fs) <= _bio_cap)
-                if (_r_eroded or _r_bio_over) and any(s.get("rot") is not None for s in _fs):
+                if (_r_eroded or _r_bio_over) and any(_is_carved(s) for s in _fs):
                     _n = _displaced_strides(wk, full)          # §ROT — the threshold run goes first
                     full = [_uncarve(x, easy_pace_sec, strides=_n) for x in full]
                     _fs = [_uncarve(x, easy_pace_sec, strides=_n) for x in _fs]
@@ -6303,7 +6521,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     _cdt = {}
                     for _s in _copy:                     # keyed by date, as the lay's own day_trimps are
                         _cdt[_s["date"]] = _cdt.get(_s["date"], 0.0) + float(_s.get("trimp") or 0.0)
-                    if (_rem_eq_cap is not None and any(_s.get("rot") is not None for _s in _copy)
+                    if (_rem_eq_cap is not None and any(_is_carved(_s) for _s in _copy)
                             and _week_eq_km(_copy) > _rem_eq_cap + 1e-9):
                         # §ROT — the search above sized the remainder without the run; the copied run
                         # must still fit what the week has left of its eq ceiling (early over-runs spend
@@ -6337,8 +6555,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     # §ROT — a clipped remainder is re-laid off ITS budget; the threshold run keeps
                     # the size the full lay gave it (basis = the week's intent, capped at the full
                     # lay's minutes), so a lived day does not shrink the run ahead of it.
-                    _full_thu = next((r["minutes"] for _s in full if _s.get("rot") is not None
-                                      for r in (_s.get("reps") or []) if r.get("effort") == "work"), None)
+                    _full_thu = next((sum(r["minutes"] for r in (_s.get("reps") or [])
+                                          if r.get("effort") == "work") for _s in full if _is_carved(_s)), None)
                     rem_s, dt = _distribute_week(wk, wk_start_d, chosen, easy_pace_sec, use_zones,
                                                  days_override=rem, av_blocked=av_off, q_days=q_ahead,
                                                  long_km_cap=long_km_cap, long_km_aim=long_km_aim,
@@ -6415,7 +6633,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             rem_s = _uncarve_eased(rem_s, adjust, wk, easy_pace_sec)   # §ROT — before the check-in eases it
             adjusted = _apply_adjustment(rem_s, dt, adjust)
             rem_s, dt = adjusted["sessions"], adjusted["dt"]
-            if zones and any(_s.get("rot") is not None for _s in rem_s):
+            if zones and any(_is_carved(_s) for _s in rem_s):
                 # §ROT — the full-week path's un-carve test (below, at §H2), on the week as published:
                 # elapsed + remainder. Without it a check-in easing the weekend un-carved Thursday on
                 # Monday's regeneration and carved it again from Tuesday's — the straddle path never ran
@@ -6784,7 +7002,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         week_km = sum((s.get("km") or 0.0) for s in sessions)
         bio_over = bool(zones and bio_cap and not breach and not eroded
                         and _week_eq_km(sessions) > bio_cap and week_km <= bio_cap)
-        if (eroded or bio_over) and any(s.get("rot") is not None for s in sessions):
+        if (eroded or bio_over) and any(_is_carved(s) for s in sessions):
             # §ROT — the threshold run sits at the floor, so it goes first: back to the easy run it was
             # carved from, same TRIMP, `dt` untouched. Only a week still over loses the rest.
             _n = _displaced_strides(wk, sessions)

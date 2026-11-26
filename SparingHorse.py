@@ -95,7 +95,8 @@ from sh_engine import (
     _ft_plan_race_long, _ft_plan_weekly_trimps, _ft_prediction_score, _ft_project_evo2,
     _ft_race_corpus, _tagged_race, _ft_race_to_standard, _official_time, _gun_seconds, _ft_reading_noise, _ft_scale_tilt, _ft_shrunk_correction, _ft_shrunk_slope,
     _ft_speed_state, _ft_state_at, _ft_transfer_correction, _ft_vo2_from_race, _ft_vo2_series,
-    _ft_weekly_response_pairs, _ft_weekly_series, _full_peak, _hard_share, _is_down, _is_taper, _week_role, _week_phase,
+    _ft_weekly_response_pairs, _ft_weekly_series, _full_peak, _HALF_INTERP, _hard_share,
+    HALF_PACE_FRAC, MARATHON_PACE_FRAC, _is_down, _is_taper, _week_role, _week_phase,
     _laid_sessions, _mark_load_integrity, _max_streak, _max_week_trimp, _monday, _mp_prog,
     _now_iso, _phase_builds, _place_race, _plan_all_weeks, _plan_span, _prior_weeks_all,
     _prior_weeks_by_start, _project_finish_time, _project_week, _qblock, _race_seconds,
@@ -2761,7 +2762,8 @@ def session_to_guide(session, hrz=None, pace_zones=None):
             work = r["effort"] == "work"
             if work:
                 wi += 1
-            title = f"Work {wi}/{n_work}" if (work and n_work > 1) else titles.get(r["effort"], "Work")
+            title = (f"Work {wi}/{n_work}" if (work and n_work > 1) else
+                     "HM" if kind == "long_hm" and work else titles.get(r["effort"], "Work"))
             detail = r.get("detail", "")
             next_work = reps[i + 1]["effort"] == "work" if i + 1 < len(reps) else False
             if work and n_work > 1:
@@ -2816,8 +2818,8 @@ def session_to_guide(session, hrz=None, pace_zones=None):
         else:
             steps.append(_guide_step("Run", session.get("note", ""), km=km,
                                      pace_sec=pace_sec, hr=_hr_target("easy", hrz)))
-    label = {"easy": "Easy run", "long": "Long run", "long_mp": "Long run + MP"}.get(kind) \
-        or _guide_txt(kind, 20).title()
+    label = {"easy": "Easy run", "long": "Long run", "long_mp": "Long run + MP",
+             "long_hm": "Long run + HM"}.get(kind) or _guide_txt(kind, 20).title()
     guide = {"type": "sequence",
              "name": _guide_txt(f"{label} {km}km - {session['date']}", 60),
              "shortDescription": _guide_txt(f"{label} {km}km", 23),
@@ -3421,8 +3423,8 @@ def session_to_coros_course(session, hrz=None, pace_zones=None):
             if pband:
                 note_band("pace", session.get("zone") or kind, pband[0], pband[1])
             sections = [_coros_section(2, km=km, pace=pband)]
-    label = {"easy": "Easy run", "long": "Long run", "long_mp": "Long run + MP"}.get(kind) \
-        or _guide_txt(kind, 20).title()
+    label = {"easy": "Easy run", "long": "Long run", "long_mp": "Long run + MP",
+             "long_hm": "Long run + HM"}.get(kind) or _guide_txt(kind, 20).title()
     note = ((_finish_note(session) if finish_hr else session.get("note")) or "").strip().rstrip(".")
     desc = (note[:1].upper() + note[1:]) if note else f"{label}, {km:g} km"
     if phrases:
@@ -4704,7 +4706,7 @@ def _finish_note(session):
 
 def training_zones(db, today=None):
     """The 'Current zones' card payload — one table of training-INTENT rows (easy / marathon /
-    threshold / interval, the vocabulary the plan prescribes in), each with its PACE window and its
+    threshold / interval, plus half when the plan prescribes it), each with its PACE window and its
     HR band, both tracking CURRENT fitness:
       • PACE (the prescription anchor, §6.3): fixed fractions of vVO2max from the CURRENT effective
         VO2max (Daniels grid); the easy bar is LT1 ≈ 80% of 5k pace (Davis) — run easy SLOWER than it.
@@ -4735,6 +4737,15 @@ def training_zones(db, today=None):
         {"key": "interval", "label": "Interval / VO₂max", "zone_idx": 4,
          "pace_target": pace("interval"), "hr": hr_band(3, None)},          # Z5 (HR lags short reps)
     ]
+    plan_row = db.execute("SELECT plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()
+    plan = json.loads(plan_row[0]) if plan_row else {}
+    if any(s.get("kind") == "long_hm" for w in _plan_all_weeks(plan) for s in w.get("sessions", [])):
+        half_pace = (round(pz["marathon"] * MARATHON_PACE_FRAC / HALF_PACE_FRAC)
+                     if pz.get("marathon") else None)
+        half_hr = _seg_band(cut, "half") if cut else (None, None)
+        rows.insert(2, {"key": "half", "label": "Half marathon", "zone_idx": 2,
+                        "pace_target": {"sec_km": half_pace, "fmt": fmt_pace(half_pace) if half_pace else None},
+                        "hr": {"lo": half_hr[0], "hi": half_hr[1]}})
     fband = finish_hr_band(hz)
     mp_fmt = pace("marathon")["fmt"]
     finish = ({"guard_min": FINISH_GUARD_MIN, "hr_lo": fband[0], "hr_cap": fband[1], "pace_fmt": mp_fmt}
@@ -4825,12 +4836,17 @@ EFFORT_SEG_HR_MIN_S = 180   # reps SHORTER than this are judged on PACE even whe
 #                             and would call every 2-min VO₂ rep 'sandbagged'. The zones card's
 #                             own caveat ('Z5 — HR lags short reps'), applied to the verdict.
 KIND_ZONE = {"interval": "interval", "tempo": "threshold", "long_mp": "marathon",
-             "race_pace": "marathon"}  # prescription zone (race_pace: the taper's MP touch, §TT3 0.58.1)
+             "long_hm": "half", "race_pace": "marathon"}  # race_pace: the taper's MP touch, §TT3
 
 
 def _seg_band(cutoffs, zone):
     """The bpm band a prescribed zone maps to on the unified hr_zones cutoffs — the SAME Z3/Z4/Z5
     rows the Current-zones card shows (training_zones), so the rep verdict can't drift from it."""
+    if zone == "half":
+        mp_lo, mp_hi = _seg_band(cutoffs, "marathon")
+        thr_lo, thr_hi = _seg_band(cutoffs, "threshold")
+        return (round(mp_lo + _HALF_INTERP * (thr_lo - mp_lo)),
+                round(mp_hi + _HALF_INTERP * (thr_hi - mp_hi)))
     i, j = {"marathon": (1, 2), "threshold": (2, 3), "interval": (3, None)}[zone]
     return (cutoffs[i] if i is not None else None,
             cutoffs[j] if j is not None else None)
@@ -4839,7 +4855,8 @@ def _seg_band(cutoffs, zone):
 def _work_hr_band(kind, zone, cutoffs, hz_at_run):
     """The bpm band a run's work reps are graded against. A long_mp's finish runs by heart rate when a
     manual threshold anchors one (`finish_hr_band` of the grid in force on the run's day): the band is
-    that floor to that cap, not the marathon row. Every other case is the zone's row of the grid."""
+    that floor to that cap, not the marathon row. A long_hm uses the interpolated half band; every
+    other case is the zone's row of the grid."""
     if kind == "long_mp":
         fb = finish_hr_band(hz_at_run)
         if fb:
@@ -4903,7 +4920,7 @@ def _sj_group_for(db, aid):
     return None
 
 
-SJ_KIND_PRIORITY = ("interval", "tempo", "long_mp", "strides", "long", "easy")   # §SJ composite kind
+SJ_KIND_PRIORITY = ("interval", "tempo", "long_mp", "long_hm", "strides", "long", "easy")   # §SJ composite kind
 
 
 def _sj_composite(db, group, fetch=True):
@@ -5189,10 +5206,13 @@ def effort_discipline(db, window_days=EFFORT_WINDOW_DAYS, public=False):
                         finish_cap = hi if (kind == "long_mp" and finish_hr_band(hz_run)) else None
                         v2 = ("too_easy" if (lo and whr < lo - EFFORT_SEG_TOL) else
                               "too_hard" if (hi and whr > hi + EFFORT_SEG_TOL) else "on")
-                    elif zones.get(zone):
-                        dev = math.log(wpace / zones[zone])
-                        v2 = ("on" if abs(dev) <= EFFORT_SEG_PACE_TOL else
-                              "too_easy" if dev > 0 else "too_hard")
+                    else:
+                        zone_pace = (round(zones["marathon"] * MARATHON_PACE_FRAC / HALF_PACE_FRAC)
+                                     if zone == "half" and zones.get("marathon") else zones.get(zone))
+                        if zone_pace:
+                            dev = math.log(wpace / zone_pace)
+                            v2 = ("on" if abs(dev) <= EFFORT_SEG_PACE_TOL else
+                                  "too_easy" if dev > 0 else "too_hard")
                     if v2:
                         verdict, conf = v2, "moderate"
                         seg = {"n_work": len(works), "work_hr": round(whr) if whr else None,

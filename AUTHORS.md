@@ -36,5 +36,6 @@ Origin (DCO) sign-off may be requested to keep the project's licensing options o
 <!-- Add yourself here when you contribute: Name <email or handle> -->
 
 - Andrel666 — ideas for race-distance long-run limits (SH-143), races at every distance in the
-  finish-time calibration (SH-111, [PR #1](https://github.com/Andrel666/sparinghorse/pull/1)) and a limit
-  on runs a week (SH-142, [PR #2](https://github.com/Andrel666/sparinghorse/pull/2))
+  finish-time calibration (SH-111, [PR #1](https://github.com/Andrel666/sparinghorse/pull/1)), a limit
+  on runs a week (SH-142, [PR #2](https://github.com/Andrel666/sparinghorse/pull/2)) and a long-run
+  finish that follows the race (SH-144, [PR #4](https://github.com/Andrel666/sparinghorse/pull/4))
