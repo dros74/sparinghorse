@@ -67,7 +67,7 @@ from sh_engine import (
     BUILD_WEEKLY_RAMP, COMPONENT_BY_KIND, CTL_RAMP_MAX, DAVIS_BASE_VO2_FRAC, DAY_NAMES,
     DAVIS_BASE_VO2_REP_MIN, DAVIS_BUILD_MP_END, DAVIS_BUILD_MP_START, DAVIS_INT_FRAC,
     DAVIS_PEAK_MP_END, DAVIS_PEAK_MP_START, EASY_LADDER_FLOOR, EASY_LADDER_STEP, EASY_PACE_FRAC,
-    EASY_TRIMP_PER_MIN, ENGINE_VERSION, EQ_KM_FACTOR, FADE_CAP, FADE_PER_CTL, FT10_DISP_A0,
+    ENGINE_VERSION, EQ_KM_FACTOR, FADE_CAP, FADE_PER_CTL, FT10_DISP_A0,
     FT10_DISP_H, FT10_DISP_K, FT10_DISP_MIN_W, FT10_DISP_P, FT2_CEIL_HEADROOM, FT2_EWMA_A, FT2_R,
     FT2_SHRINK_K, FT3_SIGMA_RACE_COLD, FT3_SIGMA_RACE_FLOOR, FT3_Z, FT5_PACE_SANE, FT5_RACE_TOL,
     FT5_SEED_TRAIL_DAYS, FT_ANCHOR_TRAIL_DAYS, FT_DUR_GAIN, FT_DUR_TAU, FT_LADDER_L,
@@ -84,8 +84,9 @@ from sh_engine import (
     RESPONSE_MIN, RESPONSE_ONTRACK, RUN_DAY_LAYOUTS, RUN_FAMILY_SQL,
     RUN_MIN_KM, SESSION_EQ_STEP, SETTINGS_BY_KEY, SETTINGS_SPEC, SJ_MAX_GAP_MIN, SJ_PART_MIN_S,
     TAPER_BOTTOM, TAPER_LONG_FRAC, TAPER_SHARP_FRAC, TAPER_TOP, TAU_ATL, TAU_CTL,
-    TRIMP_PER_MIN, WEEK_TRIMP_SEARCH_MAX, set_day_preferences, trimp_per_min,
+    WEEK_TRIMP_SEARCH_MAX, set_day_preferences, trimp_per_min,
     MAX_RUNS_RANGE, set_max_runs, max_runs, _cap_runs,                     # SH-142
+    DEFAULT_TRIMP_PER_MIN, refit_trimp_prices, sync_trimp_prices, trimp_price_status,   # SH-151
     V5K_VVO2MAX_FRAC, _actual_week_caps, _adj_directive, _adj_fingerprint, _adj_summary,
     _apply_adjustment, _athlete_age, _av_blocked_dates, _av_run_days, _build_long_mp,
     _parse_day,
@@ -2002,6 +2003,13 @@ def apply_settings_overrides(db):
         _resolve_setting(db, SETTINGS_BY_KEY["long_run_day"])[0],
         _resolve_setting(db, SETTINGS_BY_KEY["rest_day_rank"])[0])
     set_max_runs(_resolve_setting(db, SETTINGS_BY_KEY["max_runs_per_week"])[0])   # SH-142
+    # SH-151 — the price ladder in force today, from the refit record in meta (none ⇒ the shipped
+    # table). `generate_plan` re-checks it for its own day, so this only serves the readers outside a
+    # plan generation; a no-op while nothing changed.
+    try:
+        sync_trimp_prices(db)
+    except Exception as e:   # a bad record must never stop startup, a settings save or the timezone below
+        print(f"[settings] price ladder unreadable, keeping the one in force: {e}")
     # §TZ — the SAME zone owns the engine's calendar day, not just the nightly job's wall clock. This
     # is the authoritative apply: the import-time bootstrap only sees the env var, and the stored
     # setting overrides it. Applying it here also means a tz changed in the Settings window moves
@@ -10691,8 +10699,10 @@ def api_system():
 @app.get("/api/settings")
 def api_settings():
     """The settable non-secret personalization + provenance. Private-only via `_private_only_path`
-    (the _readonly_guard 403s it on the public container, where the JS also drops the card)."""
-    return jsonify(ok=True, settings=current_settings(get_db()))
+    (the _readonly_guard 403s it on the public container, where the JS also drops the card).
+    SH-151 — also the price of a minute in force and its last refit, shown read-only."""
+    db = get_db()
+    return jsonify(ok=True, settings=current_settings(db), trimp_prices=trimp_price_status(db))
 
 
 # ── §BX — Backup / export (private-only) ────────────────────────────────────
@@ -10782,7 +10792,8 @@ def api_settings_save():
     ok, result = save_settings(get_db(), body())
     if not ok:
         return jsonify(ok=False, errors=result), 400
-    return jsonify(ok=True, settings=current_settings(get_db()))
+    db = get_db()
+    return jsonify(ok=True, settings=current_settings(db), trimp_prices=trimp_price_status(db))
 
 
 @app.get("/api/secrets")
@@ -11270,6 +11281,20 @@ def _nightly_job_once(kind="nightly"):
         _SCHED_MEM["fail_count"] = 0
     else:
         _SCHED_MEM["fail_count"] += 1
+    # SH-151 — the monthly refit of the price of a minute, before the re-plan, and only after a good
+    # sync (a refit on a half-synced year would be measured on the wrong runs). Not due ⇒ a no-op; a
+    # switch takes effect from the next Monday, never in the week in progress. Never fails the pass.
+    if ok:
+        try:
+            db = connect_db()
+            try:
+                fit = refit_trimp_prices(db)
+            finally:
+                db.close()
+            if fit:
+                print(f"[scheduler] price refit: {fit['verdict']} {fit.get('switched') or ''}".rstrip())
+        except Exception as e:
+            print(f"[scheduler] price refit failed: {e}")
     # §6b — recompute against today even if the sync failed: advancing the plan's date and
     # §6e banking needs no fresh pull, so a flaky Runalyze night must not also freeze the plan.
     try:
@@ -11789,7 +11814,7 @@ def seed_synthetic_db(db, weeks=24, end=None, seed=42, with_objective=True, past
                 "id": aid, "date_time": f"{day.isoformat()}T18:30:00", "title": z["title"],
                 "sport": {"id": 1, "name": RUNNING_SPORT},
                 "distance": km, "duration": dur, "elapsed_time": dur + rnd.randint(20, 90),
-                "hr_avg": hr_avg, "hr_max": hr_max, "trimp": est_trimp(dur / 60.0, zone),
+                "hr_avg": hr_avg, "hr_max": hr_max, "trimp": est_trimp(dur / 60.0, zone, DEFAULT_TRIMP_PER_MIN),
                 "cadence": rnd.randint(168, 176), "elevation_up": round(km * 6),
                 "vo2max": run_vo2, "use_vo2max": True,
                 "source": "synthetic", **extra,
@@ -11801,7 +11826,7 @@ def seed_synthetic_db(db, weeks=24, end=None, seed=42, with_objective=True, past
             "id": aid, "date_time": f"{race_day.isoformat()}T09:00:00", "title": "Demo Marathon",
             "sport": {"id": 1, "name": RUNNING_SPORT}, "distance": 42.2,
             "duration": 13920, "elapsed_time": 13950,    # 3:52:00 finish (goal was 3:45)
-            "hr_avg": 168, "hr_max": 182, "trimp": est_trimp(13920 / 60.0, "marathon"),
+            "hr_avg": 168, "hr_max": 182, "trimp": est_trimp(13920 / 60.0, "marathon", DEFAULT_TRIMP_PER_MIN),
             "cadence": 172, "elevation_up": 120,
             "vo2max": 54.0, "use_vo2max": True,
             "source": "synthetic",
@@ -12014,7 +12039,7 @@ def _demo_past_builds(db, today, first_monday, aid, seed):
                 "id": aid, "date_time": f"{day.isoformat()}T18:30:00", "title": z["title"],
                 "sport": {"id": 1, "name": RUNNING_SPORT},
                 "distance": km, "duration": dur, "elapsed_time": dur + rnd.randint(20, 90),
-                "hr_avg": hr_avg, "hr_max": hr_max, "trimp": est_trimp(dur / 60.0, zone),
+                "hr_avg": hr_avg, "hr_max": hr_max, "trimp": est_trimp(dur / 60.0, zone, DEFAULT_TRIMP_PER_MIN),
                 "cadence": rnd.randint(168, 176), "elevation_up": round(km * 6),
                 "vo2max": _vo2(day, zone), "use_vo2max": True,
                 "source": "synthetic", **_extras(day, km, zone, bidx),
@@ -12030,7 +12055,7 @@ def _demo_past_builds(db, today, first_monday, aid, seed):
                 "sport": {"id": 1, "name": RUNNING_SPORT}, "distance": 42.2,
                 "duration": dur, "elapsed_time": dur + 30,
                 "hr_avg": race_hr, "hr_max": race_hr + 16,
-                "trimp": est_trimp(dur / 60.0, "marathon"),
+                "trimp": est_trimp(dur / 60.0, "marathon", DEFAULT_TRIMP_PER_MIN),
                 "cadence": 172, "elevation_up": 120,
                 "vo2max": _vo2(race_day, "long"), "use_vo2max": True,
                 "source": "synthetic",

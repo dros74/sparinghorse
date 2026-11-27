@@ -10,6 +10,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.98.0] - 2026-11-27
+
+### Added
+
+- **The price of a minute is fitted to your own runs.** The plan turns its weekly load limit into minutes
+  with a table of what one minute at each pace costs in training load (TRIMP). That table was measured on
+  Duarte's heart rate, so for anyone else it was a guess, and a runner whose easy minute costs more than
+  the table says was laid more running than the plan's own limit allows. Now the app refits the table
+  from your runs of the last 12 months, every 28 days after a good nightly sync:
+  - **Easy** is what your easy running costs: the TRIMP per minute of your runs near the prescribed easy
+    pace, weighted by minutes. The long-run price follows it at the table's ratio.
+  - **Marathon pace, threshold and interval** are the heart rate you hold at that pace, run back through
+    your own heart-rate-to-load law. A price is measured only when your runs cover that pace on both
+    sides; nothing is extrapolated. Few runners hold threshold or interval pace for 20 minutes, so those
+    two usually keep the table's price.
+  - **A price changes only on firm evidence:** when two refits in a row put it more than 3 % and more
+    than three standard errors from the price in force, in the same direction. Each price moves on its
+    own evidence, and plans made from the next Monday on use the change, so the week you are in keeps
+    its prices. That Monday's run was laid the night before at the old price; the rest of that week is
+    re-laid at the new one.
+  - With fewer than 40 runs with heart rate, or a fit that fails a check, nothing changes: a new install
+    keeps the table until your runs can say otherwise.
+  - **Settings → Athlete → Price of a minute** shows the prices in force, where each one came from, a
+    change waiting for its Monday, and the last refit.
+
+  On Duarte's data the refit keeps the shipped table, and Duarte's plan is unchanged. The idea comes from
+  Andrel666's fork ([PR #5](https://github.com/Andrel666/sparinghorse/pull/5)); the method here is a
+  per-runner heart-rate fit rather than the pull request's single scale factor.
+
 ## [0.97.0] - 2026-11-26
 
 ### Added

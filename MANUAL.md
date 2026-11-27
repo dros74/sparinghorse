@@ -1033,6 +1033,24 @@ system, links, backup and export). The blocks:
   has no week to give; a secondary race keeps its one-week sharpen. It applies to the next plan you generate.
   Once the first week a change would re-role has begun, the plan keeps the split it already laid for that
   race, so changing the setting in the middle of a taper does not move the weeks you are in.
+- **Price of a minute** (read-only) — what one minute at each pace costs in training load (TRIMP): easy,
+  long run, marathon pace, threshold and interval. The plan sizes every week in load and turns that load
+  into minutes with these prices, so a price that is too low lays more running than the week's limit
+  allows, and one that is too high lays less. The app starts from the table measured on Duarte's heart
+  rate and refits it from your own runs of the last 12 months every 28 days, after a good nightly sync.
+  **Easy** is what your easy runs cost: the load per minute of your runs near the prescribed easy pace.
+  The long-run price follows easy. **Marathon pace, threshold and interval** are the heart rate you hold
+  at that pace, read off your own runs and turned into load with the heart-rate law Runalyze's TRIMP
+  uses, fitted to you. A price is measured only when you have runs on both sides of that pace: if you
+  never hold threshold pace for 20 minutes, the threshold price stays where it is and the block says
+  *not measured*. A price changes only when two refits in a row put it more than 3 % and three standard
+  errors from the price in force. Plans made from the next Monday on use the change, so the week you are
+  in keeps its prices; that Monday's run was laid the night before at the old price, and the rest of
+  that week is re-laid at the new one.
+  The block shows where each price came from (*the shipped table*, *measured on your runs* with the date
+  and the number of runs, or *raised to stay above* the price beneath it), a change waiting for its
+  Monday, and what the last refit measured. Nothing to set; it needs about 40 runs with heart rate
+  before anything is fitted.
 
 ### The 30-minute field test (LTHR)
 

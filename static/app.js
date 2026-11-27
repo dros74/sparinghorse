@@ -3984,6 +3984,46 @@ function settingField(s){
     <div class="err" id="err_${s.key}"></div>
   </div>`;
 }
+// SH-151 — the price of a minute in force (read-only): what each pace costs in training load per
+// minute, where each price came from, a switch waiting for its Monday, and the last refit.
+const PRICE_RUNG_LABEL = {easy:"Easy", marathon:"Marathon pace", threshold:"Threshold", interval:"Interval"};
+function priceLadderHtml(tp){
+  if(!tp || !tp.rungs) return "";
+  const fmt = v => (+v).toFixed(2);
+  const src = r => r.source==="fitted" ? `measured on your runs (${esc(r.on||"")}, ${esc(String(r.runs||0))} runs)`
+    : r.source==="raised" ? `raised to stay above ${esc((PRICE_RUNG_LABEL[r.above]||r.above||"").toLowerCase())}`
+    : "the shipped table";
+  const rows = ["easy","marathon","threshold","interval"].map(z=>{
+    const r = tp.rungs[z]||{};
+    const line = `<div><b>${PRICE_RUNG_LABEL[z]}</b> ${fmt(r.price)} <span class="muted">· ${src(r)}</span></div>`;
+    return z==="easy" ? line + `<div><b>Long run</b> ${fmt(tp.long)} <span class="muted">· follows easy</span></div>` : line;
+  }).join("");
+  const why = {window:"too few runs near that pace", law:"heart rate does not explain your load well enough",
+               range:"outside the heart rates your runs cover", runs:"too few runs with heart rate"};
+  let last = `<div class="muted">No refit yet.</div>`;
+  const lf = tp.last_fit;
+  if(lf){
+    const meas = ["easy","marathon","threshold","interval"].map(z=>{
+      const r = (lf.rungs||{})[z]||{};
+      return r.fitted ? `${PRICE_RUNG_LABEL[z].toLowerCase()} ${fmt(r.price)} ± ${fmt(r.se)}`
+                      : `${PRICE_RUNG_LABEL[z].toLowerCase()} not measured (${why[r.why]||"no data"})`;
+    }).join(" · ");
+    const verdict = lf.verdict==="switched" ? `prices change from ${esc(lf.from||"")}`
+      : lf.verdict==="kept" ? "no price moved enough to change" : "not enough data, prices kept";
+    last = `<div class="muted">Last refit ${esc(lf.on)} on ${esc(String(lf.runs))} runs with heart rate: ${verdict}.<br>${meas}</div>`;
+  }
+  const pend = tp.pending ? `<div><b>From ${esc(tp.pending.from)}:</b> ` + ["easy","marathon","threshold","interval"]
+    .map(z=>`${PRICE_RUNG_LABEL[z].toLowerCase()} ${fmt((tp.pending.rungs[z]||{}).price)}`).join(" · ") + `</div>` : "";
+  return `<div class="setrow" style="margin-top:14px" id="priceladder">
+    <label>Price of a minute</label>
+    ${rows}${pend}${last}
+    <div class="help">Training load (TRIMP) per minute at each pace. The plan turns its load limit into
+      minutes with these prices. They are refitted from your own runs of the last ${tp.window_days} days every
+      ${tp.refit_days} days; a price changes only when two refits in a row put it more than 3 % and three
+      standard errors away, and plans from the next Monday on use it. Threshold and interval are measured
+      only when your runs hold those paces for 20 minutes or more.</div>
+  </div>`;
+}
 const SAVEBAR = (scope)=>`<div class="setbar"><button class="primary" type="submit">Save</button><span class="ok" id="setok-${scope}"></span></div>`;
 async function loadSettings(){
   const host=$("#settings"); if(!host) return;
@@ -4012,7 +4052,8 @@ async function loadSettings(){
       crammed. Single day: leave the second date empty. Private — away days never appear on
       the public page. Saved as you add them.</div>
     <div class="err" id="averr"></div>
-  </div>`;
+  </div>
+  ${priceLadderHtml(d.trimp_prices)}`;
   $("#setform").addEventListener("submit", saveSettings);
   const con=$("#consoleBox");
   if(con){

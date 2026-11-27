@@ -1106,7 +1106,7 @@ def _stc_rest_streaks():
     # identically with the gate reverted. The anti-vacuity check is stated between the two lays —
     # capped vs uncapped — never against the implementation.
     wk5 = {"wk": 1, "km": 54, "runs": 5, "long": 13, "strides": 0, "quality": []}
-    budget5 = 54.0 * (easy / 60.0) * S.EASY_TRIMP_PER_MIN
+    budget5 = 54.0 * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
     A_CAP = 11.0                                  # must BIND — asserted against the uncapped lay below
     s_free, _ = S._distribute_week(wk5, mon, budget5, easy, zones, long_km_cap=None)
     s_a, dt_a = S._distribute_week(wk5, mon, budget5, easy, zones, long_km_cap=A_CAP)
@@ -4957,7 +4957,7 @@ def _stc_long_run_phase_cap():
     base_wk = {"wk": 1, "km": 70, "runs": 5, "long": 30, "strides": 0, "quality": [],
                "phase": "base", "role": "build", "intent": "Easy aerobic base"}
     peak_wk = {**base_wk, "phase": "peak", "intent": "Peak — race specificity"}
-    trimp = 70.0 * (easy / 60.0) * S.EASY_TRIMP_PER_MIN
+    trimp = 70.0 * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
     b_s, _ = S._distribute_week(base_wk, mon, trimp, easy, zones)
     p_s, _ = S._distribute_week(peak_wk, mon, trimp, easy, zones)
     b_long, p_long = max(x["km"] for x in b_s), max(x["km"] for x in p_s)
@@ -13237,7 +13237,9 @@ def _stc_calibration_inventory():
                 # the section/phase enum maps. Limits and enums of someone else's API, not magnitudes
                 # the plan is computed from
                 "COROS_MIN_WEEKS", "COROS_MAX_WEEKS", "COROS_MAX_REPEATS", "COROS_CHUNK_DAYS",
-                "COROS_PACE_RANGE", "COROS_HR_RANGE", "_COROS_SECTION_TYPE", "_COROS_PHASE_TYPE"}
+                "COROS_PACE_RANGE", "COROS_HR_RANGE", "_COROS_SECTION_TYPE", "_COROS_PHASE_TYPE",
+                # SH-151 — how many plans are being laid right now: a counter behind the price gate
+                "_PRICE_READERS"}
     text = doc.read_text(encoding="utf-8")
     body = text.split("## 10. The calibration inventory", 1)
     if len(body) != 2:
@@ -17800,7 +17802,7 @@ def _trimp_for_km(km, pace_sec):
     the det exists to see bind, and the test silently stopped testing anything. State the week in
     kilometres and convert here, and a future re-pricing moves the fixture with the engine instead of
     hollowing it out."""
-    return round(km * pace_sec / 60.0 * S.EASY_TRIMP_PER_MIN, 1)
+    return round(km * pace_sec / 60.0 * E.EASY_TRIMP_PER_MIN, 1)
 
 
 def _stc_long_run_step():
@@ -17908,7 +17910,7 @@ def _stc_long_run_step():
     # vetted layout (never an arbitrary fill), never the 7-day one, the long run stays distinct, and
     # a week with a legal layout available does NOT shed.
     pwk = {"wk": 1, "km": 28, "runs": 4, "long": 12, "strides": 0, "quality": []}
-    p_trimp = 28.0 * (easy / 60.0) * S.EASY_TRIMP_PER_MIN   # ~28 easy km of load
+    p_trimp = 28.0 * (easy / 60.0) * E.EASY_TRIMP_PER_MIN   # ~28 easy km of load
     p_s, p_dt = S._distribute_week(pwk, bs, p_trimp, easy, zones, long_km_cap=5.5)
     p_max = max(s["km"] for s in p_s)
     if p_max > 5.5 + 0.05:
@@ -18751,7 +18753,7 @@ def _stc_trimp_price():
             bad.append(f"a rung implies a non-physiological HR: {[round(h, 1) for h in hrs]}")
         return bad, hrs
 
-    bad, hrs = ordered_teeth(S.TRIMP_PER_MIN)
+    bad, hrs = ordered_teeth(E.DEFAULT_TRIMP_PER_MIN)
     fail += bad
 
     # (g) ⚠⚠ THE PRICE OF AN EASY MINUTE AND THE DEFINITION OF AN EASY RUN MUST AGREE. This is the
@@ -18773,38 +18775,52 @@ def _stc_trimp_price():
                     f"band [{_floor:.0%}, {S.EASY_HR_FRAC:.0%}] — the price of an easy minute and "
                     f"EASY_PACE_FRAC/EASY_HR_FRAC disagree about what 'easy' is")
 
-    # (c) one funnel — sweep a real assertive block
+    # (c) one funnel — sweep a real assertive block, under the shipped ladder AND a fitted one (SH-151:
+    # a per-runner ladder must reach every session through the same funnel)
     z = {"easy_top": 400, "easy": 420, "threshold": 320, "interval": 290, "marathon": 360}
-    weeks, _ = S.generate_block(S.base_shape(8, 44), date(2026, 8, 3), 60.0, 65.0, 420.0, zones=z,
-                                regime="assertive", recent_longs=[10.0, 10.4, 10.9, 11.0])
-    mispriced, n_sess, n_rep, n_plain, plain_kinds = [], 0, 0, 0, set()
-    _round_slack = S.EASY_TRIMP_PER_MIN * 0.55       # the TRIMP→whole-minutes rounding, and no more
-    for w in weeks:
-        for sess in (w.get("sessions") or []):
-            if sess.get("race") or not sess.get("minutes"):
-                continue
-            n_sess += 1
-            if sess.get("reps"):
-                # structured: each rep is priced at ITS zone's rung, exactly (`_qblock`)
-                n_rep += len(sess["reps"])
-                want = round(sum(round(r["minutes"] * S.trimp_per_min(r["zone"]), 1)
-                                 for r in sess["reps"]), 1)
-                if abs((sess.get("trimp") or 0.0) - want) > 0.15:
-                    mispriced.append((sess.get("date"), sess.get("kind"),
-                                      sess.get("trimp"), want, "rep sum"))
-            else:
-                # plain: denominated in the EASY rung (see (c2)), to within one rounding of minutes
-                n_plain += 1
-                plain_kinds.add(sess.get("kind"))
-                want = sess["minutes"] * S.EASY_TRIMP_PER_MIN
-                if abs((sess.get("trimp") or 0.0) - want) > _round_slack:
-                    mispriced.append((sess.get("date"), sess.get("kind"),
-                                      sess.get("trimp"), round(want, 1), "plain"))
-    if mispriced:
-        fail.append(f"{len(mispriced)} session(s) not priced through TRIMP_PER_MIN: {mispriced[:3]}")
-    if n_sess < 20 or n_rep < 3 or n_plain < 10:
-        fail.append(f"fixture too thin to have swept anything: {n_sess} sessions, {n_rep} reps, "
-                    f"{n_plain} plain")
+
+    def _sweep():
+        weeks, _ = S.generate_block(S.base_shape(8, 44), date(2026, 8, 3), 60.0, 65.0, 420.0, zones=z,
+                                    regime="assertive", recent_longs=[10.0, 10.4, 10.9, 11.0])
+        mispriced, n_sess, n_rep, n_plain, plain_kinds = [], 0, 0, 0, set()
+        _round_slack = E.EASY_TRIMP_PER_MIN * 0.55       # the TRIMP→whole-minutes rounding, and no more
+        for w in weeks:
+            for sess in (w.get("sessions") or []):
+                if sess.get("race") or not sess.get("minutes"):
+                    continue
+                n_sess += 1
+                if sess.get("reps"):
+                    # structured: each rep is priced at ITS zone's rung, exactly (`_qblock`)
+                    n_rep += len(sess["reps"])
+                    want = round(sum(round(r["minutes"] * S.trimp_per_min(r["zone"]), 1)
+                                     for r in sess["reps"]), 1)
+                    if abs((sess.get("trimp") or 0.0) - want) > 0.15:
+                        mispriced.append((sess.get("date"), sess.get("kind"),
+                                          sess.get("trimp"), want, "rep sum"))
+                else:
+                    # plain: denominated in the EASY rung (see (c2)), to within one rounding of minutes
+                    n_plain += 1
+                    plain_kinds.add(sess.get("kind"))
+                    want = sess["minutes"] * E.EASY_TRIMP_PER_MIN
+                    if abs((sess.get("trimp") or 0.0) - want) > _round_slack:
+                        mispriced.append((sess.get("date"), sess.get("kind"),
+                                          sess.get("trimp"), round(want, 1), "plain"))
+        if mispriced:
+            fail.append(f"{len(mispriced)} session(s) not priced through TRIMP_PER_MIN: {mispriced[:3]}")
+        if n_sess < 20 or n_rep < 3 or n_plain < 10:
+            fail.append(f"fixture too thin to have swept anything: {n_sess} sessions, {n_rep} reps, "
+                        f"{n_plain} plain")
+        return weeks, plain_kinds, n_sess, n_rep, n_plain
+
+    weeks, plain_kinds, n_sess, n_rep, n_plain = _sweep()
+    E.set_trimp_prices({"easy": 2.2, "marathon": 2.8, "threshold": 3.35, "interval": 4.1})
+    try:
+        _fail_before = len(fail)
+        _sweep()
+        if len(fail) > _fail_before:
+            fail.append("(c) …the failure above is under a FITTED ladder (SH-151)")
+    finally:
+        E.set_trimp_prices(None)
 
     # (c2) the plain path prices the LONG RUN on the easy rung — asserted, not assumed. If someone
     # later wires the long run onto its own rung this limb MUST be updated deliberately, which is the
@@ -18846,8 +18862,8 @@ def _stc_trimp_price():
     db = S.connect_db()
     try:
         before = (S.daily_trimp_series(db), S.reconstruct_history(db, end="2026-08-01"))
-        undo = _patch_globals(TRIMP_PER_MIN={k: v * 2.5 for k, v in S.TRIMP_PER_MIN.items()},
-                              EASY_TRIMP_PER_MIN=S.EASY_TRIMP_PER_MIN * 2.5)
+        undo = _patch_globals(TRIMP_PER_MIN={k: v * 2.5 for k, v in E.TRIMP_PER_MIN.items()},
+                              EASY_TRIMP_PER_MIN=E.EASY_TRIMP_PER_MIN * 2.5)
         try:
             after = (S.daily_trimp_series(db), S.reconstruct_history(db, end="2026-08-01"))
         finally:
@@ -18877,7 +18893,7 @@ def _stc_trimp_price():
                expect="increasing rungs + increasing physiological implied HRs + every session priced "
                       "through the table + no rounding rate-readers + measured history untouched + "
                       "a flat ladder provably fails",
-               got={"ladder": dict(S.TRIMP_PER_MIN),
+               got={"ladder": dict(E.TRIMP_PER_MIN),
                     "implied_hr": {z_: round(h, 1) for z_, h in zip(ORDER, hrs)},
                     "easy_pct_hrmax": f"{_easy_hr_frac:.1%}",
                     "easy_band": f"{_floor:.0%}–{S.EASY_HR_FRAC:.0%}",
@@ -18885,6 +18901,431 @@ def _stc_trimp_price():
                     "plain_kinds": sorted(k for k in plain_kinds if k),
                     "rungs_the_plan_asks_for": sorted(set(_asked)),
                     "history_days": len(before[1]), "failures": fail or "none"})
+
+
+def _sh151_runner(seed, law, hr_of, days=365, easy_mu=0.72, tempo_share=0.10, end=None, offset=0.0):
+    """SH-151 — a planted runner for det/trimp-fit: about four runs a week over `days`, three in four
+    easy around `easy_mu` (of vVO2max), the rest steady (0.79–0.87) or tempo (0.88–1.02), heart rate =
+    `hr_of(intensity)` + noise, TRIMP = minutes × `law(hr)` × (1 + offset) with 2 % noise, rounded to
+    a whole number like Runalyze's. Deterministic per `seed`."""
+    import random
+    from datetime import date, timedelta
+    rnd = random.Random(seed)
+    end = end or date(2026, 11, 30)
+    runs = []
+    for d in range(days):
+        if rnd.random() > 4.0 / 7.0:
+            continue
+        u = rnd.random()
+        x = (rnd.gauss(easy_mu, 0.02) if u < 0.72 else rnd.uniform(0.79, 0.87) if u < 1.0 - tempo_share
+             else rnd.uniform(0.88, 1.02))
+        mins = rnd.uniform(30, 95) if x < 0.87 else rnd.uniform(22, 45)
+        hr = hr_of(x) + rnd.gauss(0, 4.0)
+        tr = round(mins * law(hr) * (1.0 + offset) * (1.0 + rnd.gauss(0, 0.02)))
+        runs.append({"date": (end - timedelta(days=days - d)).isoformat(), "minutes": mins,
+                     "hr": float(round(hr)), "trimp": float(tr), "intensity": x})
+    return runs
+
+
+def _sh151_law(rest, hrmax, k, b):
+    import math as _m
+    return lambda h: ((h - rest) / (hrmax - rest)) * k * _m.exp(b * (h - rest) / (hrmax - rest))
+
+
+def _sh151_table_hr(x):
+    """The heart rate the shipped ladder implies at each zone (its rungs read back through §TP's law),
+    joined by straight lines: a planted runner whose true prices ARE the table."""
+    pts = [(0.72, 143.9), (0.81, 154.5), (0.88, 163.3), (0.97, 172.4)]
+    if x <= pts[0][0]:
+        (x0, h0), (x1, h1) = pts[0], pts[1]
+    elif x >= pts[-1][0]:
+        (x0, h0), (x1, h1) = pts[-2], pts[-1]
+    else:
+        (x0, h0), (x1, h1) = next((a, b_) for a, b_ in zip(pts, pts[1:]) if a[0] <= x <= b_[0])
+    return h0 + (x - x0) * (h1 - h0) / (x1 - x0)
+
+
+def _stc_trimp_fit():
+    """SH-151 — the price of a minute is refitted to each runner's own runs. Teeth, each seen to fail:
+
+    (a) RECOVERY. A planted runner whose minutes cost about a third more than the table gets every rung
+        back: easy within 2 % of what their easy-window runs cost, marathon/threshold/interval within 4 %
+        of their law at their heart rate at the pace.
+    (b) ⚠ EASY IS WHAT EASY RUNS COST. A runner who runs easy at 0.75 instead of the prescribed 0.72 gets
+        the cost of their own runs, which sits more than 3 % above their law at the prescribed pace
+        (as ruled; fails on a heart-rate read at 0.72).
+    (c) GUARDS. Too few runs ⇒ nothing fitted; no snapshot near the runs ⇒ no rung; runs that never
+        reach threshold pace ⇒ threshold and interval unmeasured, never extrapolated.
+    (d) ⚠⚠ THE SWITCH. One flag never switches; two flags in the same direction do; opposite flags
+        do not; a move under 3 % or under three standard errors is not flagged; each rung moves on its
+        own evidence (a flagged-once rung beside a switching one stays put).
+    (e) NO RATCHET, ORDER. A dear easy rung raises the unmeasured rungs above it at the table's ratios;
+        a later switch down rebuilds them from the table, not from the raised values. A switch that
+        would leave the ladder out of order moves nothing.
+    (f) ⚠⚠ THE MONDAY RULE, end to end through `meta`. Refits 28 days apart on the planted runner:
+        the first flags, the second switches with effect from the NEXT Monday; the days before it keep
+        the old ladder (the week in progress is never re-laid); a refit inside 3 % twelve times running
+        leaves the table in force untouched (no creep); a read-only database writes nothing.
+    (g) PUBLISHING. One ladder in force: `trimp_per_min("easy")`, `EASY_TRIMP_PER_MIN` and the table
+        agree; `long` follows easy, `half` interpolates; None restores the shipped table exactly, keys
+        in order; the shipped table cannot be written; the app keeps no stale alias of either name.
+    (h) ⚠ CACHES KEYED ON THE PRICE. `_run_pub_trimp` / `_short_cap_pub_trimp` answer for the price
+        in force after a swap (an lru_cache keyed on pace alone served the old floor).
+    (i) ⚠ THE GATE. A price swap from another thread waits for an in-flight `generate_plan`; a second
+        plan of the same day does not (no lock is held across a plan), and each plan takes its own day's
+        ladder. A malformed record (it parses, the shape is wrong) reads as the shipped table and never
+        raises out of a plan, a refit or Settings.
+    (j) SEED AND HISTORY. The synthetic seed prices its history through the shipped table whatever is
+        in force, and a published ladder 2.5× the table cannot move CTL/ATL history.
+    (k) FALSE SWITCHES. Fixed seeds: of 24 planted runners whose true prices ARE the table, at most two
+        switch over twelve monthly refits; every runner 20 % off switches by the second refit. (A
+        fixed-seed measurement, not a probability claim: about one runner in 25 switches by mistake.)"""
+    import sqlite3 as _sq, threading as _th, tempfile as _tf, os as _os
+    from datetime import date, timedelta
+    fail, got = [], {}
+    L109 = _sh151_law(44.2, 189.1, 0.6374, 1.9255)
+    dear_law, dear_hr = _sh151_law(58, 196, 0.86, 1.67), (lambda x: 75 + 118 * x)
+    DEF = E.DEFAULT_TRIMP_PER_MIN
+    try:
+        # (a) recovery
+        runs = _sh151_runner(11, dear_law, dear_hr)
+        fit = E.fit_trimp_prices(runs)
+        win = [(r["minutes"], dear_law(dear_hr(r["intensity"]))) for r in runs
+               if r["minutes"] >= 20 and abs(r["intensity"] - 0.72) <= E.PRICE_FIT_BAND]
+        want_easy = sum(w * y for w, y in win) / sum(w for w, _ in win)
+        rec_a = {}
+        for z in E.PRICE_RUNGS:
+            rg = fit["rungs"][z]
+            want = want_easy if z == "easy" else dear_law(dear_hr(E.PRICE_FIT_ZONES[z]))
+            tol = 0.02 if z == "easy" else 0.04
+            rec_a[z] = (round(rg.get("price", 0), 3), round(want, 3))
+            if not rg["fitted"] or abs(rg["price"] / want - 1) > tol:
+                fail.append(f"(a) {z}: fitted {rg.get('price')} vs planted {want:.3f} (tol {tol:.0%})")
+        if want_easy < DEF["easy"] * 1.25:
+            fail.append(f"(a) the planted runner is not dear enough to prove anything: {want_easy:.2f}")
+        got["a_recovered"] = rec_a
+
+        # (b) easy is what easy runs cost
+        runs_b = _sh151_runner(12, L109, _sh151_table_hr, easy_mu=0.75)
+        fb = E.fit_trimp_prices(runs_b)["rungs"]["easy"]
+        win_b = [(r["minutes"], r["trimp"] / r["minutes"]) for r in runs_b
+                 if r["minutes"] >= 20 and abs(r["intensity"] - 0.72) <= E.PRICE_FIT_BAND]
+        realised = sum(w * y for w, y in win_b) / sum(w for w, _ in win_b)
+        at_pace = L109(_sh151_table_hr(0.72))
+        if not fb["fitted"] or abs(fb["price"] / realised - 1) > 0.005:
+            fail.append(f"(b) easy {fb.get('price')} is not the cost of the runner's easy runs {realised:.3f}")
+        if realised / at_pace - 1 < 0.03:
+            fail.append(f"(b) fixture cannot tell the two readings apart: {realised:.3f} vs {at_pace:.3f}")
+        got["b_easy"] = {"fitted": round(fb.get("price", 0), 3), "runs_cost": round(realised, 3),
+                         "hr_at_prescribed": round(at_pace, 3)}
+
+        # (c) guards
+        thin = E.fit_trimp_prices(runs[:39])          # one under the 40-run floor, as a literal
+        if thin["ok"] or any(v["fitted"] for v in thin["rungs"].values()):
+            fail.append("(c) a runner with too few runs got a fitted rung")
+        blind = E.fit_trimp_prices([{**r, "intensity": None} for r in runs])
+        if any(v["fitted"] for v in blind["rungs"].values()):
+            fail.append("(c) runs with no snapshot near them still measured a rung")
+        slow = [r for r in runs if r["intensity"] < 0.86]
+        fs = E.fit_trimp_prices(slow)["rungs"]
+        if fs["threshold"]["fitted"] or fs["interval"]["fitted"]:
+            fail.append("(c) threshold/interval were read beyond the runner's fastest runs (extrapolated)")
+        if not fs["easy"]["fitted"]:
+            fail.append("(c) the slow runner's easy rung went unmeasured — the guard fixture is wrong")
+
+        # (d) the switch, pure
+        today = date(2026, 12, 1)
+        inf = {z: {"price": DEF[z], "source": "default"} for z in E.PRICE_RUNGS}
+
+        def mkfit(**rungs):
+            return {"ok": True, "rungs": {z: ({"fitted": True, "price": rungs[z][0], "se": rungs[z][1], "n": 50}
+                                              if z in rungs else {"fitted": False}) for z in E.PRICE_RUNGS}}
+        f5 = mkfit(easy=(DEF["easy"] * 1.05, 0.004))
+        if E.price_decision(f5, inf, {}, today)[0] is not None:
+            fail.append("(d) one flag switched a price")
+        new, flags, sw = E.price_decision(f5, inf, {"easy": 1}, today)
+        if new is None or sw != ["easy"] or new["easy"]["price"] != round(DEF["easy"] * 1.05, 2):
+            fail.append(f"(d) two flags in the same direction did not switch: {sw}")
+        if E.price_decision(f5, inf, {"easy": -1}, today)[0] is not None:
+            fail.append("(d) flags in opposite directions switched")
+        if E.price_decision(mkfit(easy=(DEF["easy"] * 1.025, 0.001)), inf, {"easy": 1}, today)[1]:
+            fail.append("(d) a 2.5 % move was flagged (the band is 3 %)")
+        if E.price_decision(mkfit(easy=(DEF["easy"] * 1.05, 0.03)), inf, {"easy": 1}, today)[1]:
+            fail.append("(d) a 5 % move inside three standard errors was flagged")
+        both = mkfit(easy=(DEF["easy"] * 1.05, 0.004), marathon=(DEF["marathon"] * 1.06, 0.004))
+        new, flags, sw = E.price_decision(both, inf, {"easy": 1}, today)
+        if new is None or sw != ["easy"] or new["marathon"]["price"] != DEF["marathon"]:
+            fail.append(f"(d) a flagged-once rung rode along with a switching one: {sw}, {new and new['marathon']}")
+
+        # (e) raise without a ratchet; order
+        up, _, _ = E.price_decision(mkfit(easy=(2.40, 0.01)), inf, {"easy": 1}, today)
+        want_up = {"marathon": round(2.40 * DEF["marathon"] / DEF["easy"], 2)}
+        want_up["threshold"] = round(want_up["marathon"] * DEF["threshold"] / DEF["marathon"], 2)
+        want_up["interval"] = round(want_up["threshold"] * DEF["interval"] / DEF["threshold"], 2)
+        if not up or any(up[z]["price"] != want_up[z] or up[z]["source"] != "raised" for z in want_up):
+            fail.append(f"(e) a dear easy rung did not raise the unmeasured rungs: {up}")
+        down, _, _ = E.price_decision(mkfit(easy=(1.70, 0.01)), up or inf, {"easy": -1}, today) if up else (None, 0, 0)
+        if not down or down["marathon"]["price"] != DEF["marathon"] or down["marathon"]["source"] != "default" \
+                or down["interval"]["price"] != DEF["interval"]:
+            fail.append(f"(e) a switch down kept the raised rungs (ratchet): {down and down['marathon']}")
+        # a rung measured at an EARLIER refit and not measured now is raised like any other (as ruled:
+        # "keep the price in force, raised to stay above")
+        held = {**inf, "marathon": {"price": 2.05, "source": "fitted", "on": "2026-06-01"}}
+        lifted, _, _ = E.price_decision(mkfit(easy=(2.0, 0.01)), held, {"easy": 1}, today)
+        if not lifted or lifted["marathon"]["price"] != round(2.0 * DEF["marathon"] / DEF["easy"], 2) \
+                or lifted["marathon"]["source"] != "raised":
+            fail.append(f"(e) an earlier-measured rung blocked a switch instead of being raised: {lifted}")
+        # a rung measured NOW that the switch would undercut keeps its price, and nothing moves
+        if E.price_decision(mkfit(easy=(2.0, 0.01), marathon=(2.06, 0.05)), held, {"easy": 1}, today)[0] is not None:
+            fail.append("(e) a switch that leaves long above a marathon rung measured this refit went through")
+        got["e_raised"] = {z: up[z]["price"] for z in E.PRICE_RUNGS} if up else None
+
+        # (f) end to end through meta: the Monday rule, no creep, read-only
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(S.SCHEMA)
+        vo2 = 50.0
+        vv = E._v_at_vo2max(vo2)
+
+        def load(conn, rr, id0=1):
+            for i, r in enumerate(rr):
+                km = r["intensity"] * vv * r["minutes"] / 1000.0
+                conn.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,hr_avg,trimp,raw) "
+                             "VALUES(?,?,?,?,?,?,?,?,'{}')", (id0 + i, r["date"], r["date"] + "T18:00",
+                                                              S.RUNNING_SPORT, km, r["minutes"] * 60.0,
+                                                              int(r["hr"]), r["trimp"]))
+            d0 = date(2025, 6, 1)
+            while d0 <= date(2027, 3, 1):
+                conn.execute("INSERT OR IGNORE INTO shape_snapshots(snapshot_date, effective_vo2max) VALUES(?,?)",
+                             (d0.isoformat(), vo2))
+                d0 += timedelta(days=7)
+            conn.commit()
+        load(mem, _sh151_runner(21, dear_law, dear_hr, days=420, end=date(2026, 12, 1)))
+        if len(E.price_fit_runs(mem, date(2026, 12, 1))) < E.PRICE_FIT_MIN_RUNS:
+            fail.append("(f) the meta fixture loaded too few runs")
+        r1 = E.refit_trimp_prices(mem, date(2026, 11, 3))
+        r_early = E.refit_trimp_prices(mem, date(2026, 11, 20))
+        r2 = E.refit_trimp_prices(mem, date(2026, 12, 1))       # a Tuesday
+        if not r1 or r1["verdict"] != "kept" or not r1["flags"].get("easy"):
+            fail.append(f"(f) the first refit did not flag the dear easy rung: {r1 and r1['flags']}")
+        if r_early is not None:
+            fail.append("(f) a refit ran inside 28 days of the last one")
+        if not r2 or r2["verdict"] != "switched" or r2["from"] != "2026-12-07":
+            fail.append(f"(f) the second refit did not switch from the next Monday: {r2 and (r2['verdict'], r2['from'])}")
+        for d_ in (date(2026, 12, 1), date(2026, 12, 3), date(2026, 12, 6)):
+            if E.trimp_prices_for(mem, d_) is not None:
+                fail.append(f"(f) the new ladder reached {d_}, inside the week the switch happened in")
+        on_mon = E.trimp_prices_for(mem, date(2026, 12, 7))
+        if not on_mon or on_mon["easy"] < DEF["easy"] * 1.25:
+            fail.append(f"(f) the new ladder is not in force on the Monday: {on_mon}")
+        st = E.trimp_price_status(mem, date(2026, 12, 3))
+        if not st["pending"] or st["pending"]["from"] != "2026-12-07" or st["rungs"]["easy"]["source"] != "default":
+            fail.append(f"(f) Settings does not show the switch waiting for its Monday: {st['pending']}")
+        got["f_switch"] = {"from": r2 and r2["from"], "monday": on_mon}
+        # no creep: a runner about 2 % dear (inside the band), refit monthly for a year, keeps the table
+        creep = _sq.connect(":memory:"); creep.row_factory = _sq.Row
+        creep.executescript(S.SCHEMA)
+        load(creep, _sh151_runner(31, L109, _sh151_table_hr, days=760, end=date(2027, 12, 31), offset=0.012))
+        verdicts = [E.refit_trimp_prices(creep, date(2027, 1, 5) + timedelta(days=28 * k)) for k in range(12)]
+        if E._price_record(creep) is not None or any(v and v["verdict"] == "switched" for v in verdicts):
+            fail.append("(f) a runner inside the 3 % band crept off the table")
+        if sum(1 for v in verdicts if v) != 12:
+            fail.append(f"(f) the twelve monthly refits did not all run: {sum(1 for v in verdicts if v)}")
+        # read-only: nothing written, nothing published
+        tmpd = _tf.mkdtemp()
+        path = _os.path.join(tmpd, "ro.db")
+        fdb = _sq.connect(path); fdb.row_factory = _sq.Row
+        fdb.executescript(S.SCHEMA)
+        load(fdb, _sh151_runner(21, dear_law, dear_hr, days=420, end=date(2026, 12, 1)))
+        fdb.close()
+        ro = _sq.connect(f"file:{path}?mode=ro", uri=True); ro.row_factory = _sq.Row
+        try:
+            E.refit_trimp_prices(ro, date(2026, 11, 3))
+            fail.append("(f) a refit on a read-only database reported success")
+        except _sq.OperationalError:
+            pass
+        if E.trimp_prices_for(ro, date(2027, 1, 4)) is not None or E._last_refit(ro) is not None:
+            fail.append("(f) a read-only refit left a record")
+        ro.close()
+        import shutil as _shutil
+        _shutil.rmtree(tmpd, ignore_errors=True)
+        creep.close()
+        # a malformed record never stops a plan or a refit: parses, wrong shape ⇒ the shipped table
+        bad = _sq.connect(":memory:"); bad.row_factory = _sq.Row
+        bad.executescript(S.SCHEMA)
+        for raw in ('{"rungs": {"easy": {}}}', '{"rungs": {"easy": {"price": null}, "marathon": {"price": 2}, '
+                    '"threshold": {"price": 3}, "interval": {"price": 4}}}', '{"rungs": {}, "from": 5}'):
+            E.set_meta(bad, "trimp_prices", raw)
+            E.set_meta(bad, "trimp_prices_fit", '{"on": 7, "flags": "x"}')
+            try:
+                if E.trimp_prices_for(bad, date(2026, 12, 7)) is not None:
+                    fail.append(f"(f) a malformed record was read as prices: {raw}")
+                E.trimp_price_status(bad, date(2026, 12, 7))
+                E.refit_trimp_prices(bad, date(2026, 12, 7))
+            except Exception as e_:
+                fail.append(f"(f) a malformed record raised {type(e_).__name__}: {raw}")
+        bad.close()
+        # a refit reads nothing dated after its own day, snapshots included
+        fut = _sq.connect(":memory:"); fut.row_factory = _sq.Row
+        fut.executescript(S.SCHEMA)
+        fut.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,hr_avg,trimp,raw) "
+                    "VALUES(1,'2026-11-02','2026-11-02T18:00',?,10.0,3600,140,100,'{}')", (S.RUNNING_SPORT,))
+        fut.execute("INSERT INTO shape_snapshots(snapshot_date, effective_vo2max) VALUES('2026-11-05', 50.0)")
+        if E.price_fit_runs(fut, date(2026, 11, 3))[0]["intensity"] is not None:
+            fail.append("(f) a refit scaled a run by a snapshot dated after the refit")
+        if E.price_fit_runs(fut, date(2026, 11, 6))[0]["intensity"] is None:
+            fail.append("(f) the snapshot-bound fixture is wrong: the later refit saw no snapshot either")
+        fut.close()
+
+        # (g) publishing
+        dear = {"easy": 2.2, "marathon": 2.8, "threshold": 3.35, "interval": 4.1}
+        E.set_trimp_prices(dear)
+        if not (E.trimp_per_min("easy") == E.EASY_TRIMP_PER_MIN == E.TRIMP_PER_MIN["easy"] == 2.2):
+            fail.append("(g) the easy rate reads differ after a publish")
+        if E.TRIMP_PER_MIN["long"] != round(2.2 * DEF["long"] / DEF["easy"], 2) or \
+                abs(E.TRIMP_PER_MIN["half"] - (2.8 + E._HALF_INTERP * 0.55)) > 1e-12:
+            fail.append(f"(g) long/half not derived: {E.TRIMP_PER_MIN}")
+        if E.est_trimp(30, "easy") != round(30 * 2.2, 1) or E.est_trimp(30, "easy", DEF) != round(30 * DEF["easy"], 1):
+            fail.append("(g) est_trimp does not price through the ladder in force / the table it is given")
+        pub_a = E._run_pub_trimp(370)
+        E.set_trimp_prices(None)
+        if E.TRIMP_PER_MIN != dict(DEF) or list(E.TRIMP_PER_MIN) != list(DEF) or E.EASY_TRIMP_PER_MIN != DEF["easy"]:
+            fail.append("(g) None did not restore the shipped table exactly")
+        try:
+            DEF["easy"] = 9.9
+            fail.append("(g) the shipped table can be written")
+        except TypeError:
+            pass
+        if hasattr(S, "TRIMP_PER_MIN") or hasattr(S, "EASY_TRIMP_PER_MIN"):
+            fail.append("(g) the app keeps an alias of the price names, which a publish leaves stale")
+        if E.set_trimp_prices({"easy": 2.2, "marathon": 2.1, "threshold": 2.55, "interval": 3.1}) is not None \
+                or E.TRIMP_PER_MIN != dict(DEF):
+            fail.append("(g) an out-of-order ladder was published")
+        # (h) caches keyed on the price
+        if E._run_pub_trimp(370) == pub_a or E._run_pub_trimp(370) != E._run_pub_trimp_at(370, DEF["easy"]):
+            fail.append("(h) the publish-floor cache served the other price's value")
+        E.set_trimp_prices(dear)
+        if E._short_cap_pub_trimp(370) != E._short_cap_pub_trimp_at(370, 2.2) or \
+                E._run_pub_trimp(370) != pub_a:
+            fail.append("(h) the short-cap cache is not keyed on the price")
+        E.set_trimp_prices(None)
+
+        # (i) the gate: a swap waits for an in-flight plan, and a second plan of the same day does NOT
+        # (a lock held across a whole plan made a plan that writes `rebase_start` wait on another)
+        seen, calls = {}, {"n": 0}
+
+        def _second():
+            c2 = _sq.connect(":memory:"); c2.row_factory = _sq.Row
+            c2.executescript(S.SCHEMA)
+            try:
+                seen["second"] = E.generate_plan(c2, today=date(2026, 12, 2))
+            finally:
+                c2.close()
+
+        def _held(db, force_regime, today, permission):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return {"ok": False, "second": True}
+            t = _th.Thread(target=E.set_trimp_prices, args=(dear,))
+            t.start()
+            t.join(0.3)
+            seen["blocked"] = t.is_alive()
+            t2 = _th.Thread(target=_second)
+            t2.start()
+            t2.join(3)
+            seen["second_ran"] = (not t2.is_alive()) and (seen.get("second") or {}).get("second") is True
+            seen["easy_during"] = E.EASY_TRIMP_PER_MIN
+            seen["thread"] = t
+            return {"ok": False}
+        undo = _patch_globals(_generate_plan_priced=_held)
+        try:
+            E.generate_plan(mem, today=date(2026, 12, 2))
+        finally:
+            undo()
+            if seen.get("thread"):
+                seen["thread"].join(5)
+            if seen.get("thread") and seen["thread"].is_alive():
+                fail.append("(i) the waiting swap never finished after the plan returned")
+            E.set_trimp_prices(None)
+        if not seen.get("blocked") or seen.get("easy_during") != DEF["easy"]:
+            fail.append(f"(i) a price swap ran during generate_plan: {seen.get('blocked')}, {seen.get('easy_during')}")
+        if not seen.get("second_ran"):
+            fail.append("(i) a second plan of the same day waited on the first (plans must run side by side)")
+        # …and generate_plan takes the ladder of its own day
+        undo = _patch_globals(_generate_plan_priced=lambda *a: {"ok": False, "easy": E.EASY_TRIMP_PER_MIN})
+        try:
+            e_wed = E.generate_plan(mem, today=date(2026, 12, 2))["easy"]
+            e_mon = E.generate_plan(mem, today=date(2026, 12, 7))["easy"]
+        finally:
+            undo()
+            E.set_trimp_prices(None)
+        if e_wed != DEF["easy"] or e_mon != (on_mon or {}).get("easy"):
+            fail.append(f"(i) generate_plan did not lay against its own day's ladder: {e_wed}, {e_mon}")
+        mem.close()
+
+        # (j) seed and history
+        seeds = []
+        for base in (None, dear):
+            E.set_trimp_prices(base)
+            sdb = _sq.connect(":memory:"); sdb.row_factory = _sq.Row
+            sdb.executescript(S.SCHEMA)
+            S.seed_synthetic_db(sdb, end="2026-11-30")
+            seeds.append([tuple(r) for r in sdb.execute("SELECT id, trimp FROM activities ORDER BY id")])
+            sdb.close()
+        E.set_trimp_prices(None)
+        if seeds[0] != seeds[1] or not seeds[0]:
+            fail.append("(j) the synthetic seed's TRIMP follows the ladder in force")
+        db = S.connect_db()
+        try:
+            before = (S.daily_trimp_series(db), S.reconstruct_history(db, end="2026-08-01"))
+            E.set_trimp_prices({z: DEF[z] * 2.5 for z in E.PRICE_RUNGS})
+            try:
+                after = (S.daily_trimp_series(db), S.reconstruct_history(db, end="2026-08-01"))
+            finally:
+                E.set_trimp_prices(None)
+        finally:
+            db.close()
+        if before != after:
+            fail.append("(j) a published ladder moved the measured CTL/ATL history")
+
+        # (k) false switches over fixed seeds
+        def year_of_refits(rr, first=365):
+            infk, prev, n_sw, first_sw = {z: {"price": DEF[z], "source": "default"} for z in E.PRICE_RUNGS}, {}, 0, None
+            last_day = date.fromisoformat(rr[-1]["date"])
+            for m in range(12):
+                cut = last_day - timedelta(days=28 * (11 - m))
+                window = [r for r in rr if cut - timedelta(days=365) < date.fromisoformat(r["date"]) <= cut]
+                new, flags, sw = E.price_decision(E.fit_trimp_prices(window), infk, prev, cut)
+                if new is not None:
+                    n_sw += 1
+                    first_sw = m if first_sw is None else first_sw
+                    infk = new
+                    flags = {z: v for z, v in flags.items() if z not in sw}
+                prev = flags
+            return n_sw, first_sw
+        false_sw = sum(1 for s in range(24)
+                       if year_of_refits(_sh151_runner(400 + s, L109, _sh151_table_hr, days=730))[0])
+        late = [s for s in range(8)
+                if (year_of_refits(_sh151_runner(500 + s, L109, _sh151_table_hr, days=730, offset=0.20))[1]
+                    or 99) > 1]
+        if false_sw > 2:
+            fail.append(f"(k) {false_sw} of 24 runners whose prices ARE the table switched within a year")
+        if late:
+            fail.append(f"(k) runners 20 % off that did not switch by the second refit: {late}")
+        got["k"] = {"false_switches_of_24": false_sw, "dear_runners_late": late}
+    except Exception as e:  # a crash is a failure with its cause, never a silent pass
+        import traceback
+        E.set_trimp_prices(None)
+        fail.append(f"crashed: {type(e).__name__}: {e} @ {traceback.format_exc().splitlines()[-3].strip()}")
+    return _st("det", "trimp-fit",
+               "SH-151 each runner's own runs refit the price of a minute: easy is what their easy runs "
+               "cost, the paced rungs are their heart rate at the pace through their own Banister law, "
+               "never extrapolated; a price switches only after two monthly refits put it more than 3 % "
+               "and three standard errors from the price in force, and from the next Monday; one ladder "
+               "is in force at a time, plans never straddle a swap, and the seed and history ignore it",
+               passed=not fail,
+               expect="planted prices recovered · realised easy · guards · switch/no-ratchet/order · "
+                      "Monday rule through meta · publish/caches/lock · seed + history untouched · "
+                      "≤ 2 of 24 false switches", got={**got, "failures": fail or "none"})
 
 
 def _stc_week_trimp_bound():
@@ -26902,7 +27343,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_long_run_step(), lambda: _stc_long_run_identity(), lambda: _stc_eq_km(), lambda: _stc_eq_stable(),
                  lambda: _stc_clock_couple(), lambda: _stc_easy_ladder(),
                  lambda: _stc_day_preference(), lambda: _stc_long_run_day(),
-                 lambda: _stc_trimp_price(), lambda: _stc_week_trimp_bound(),
+                 lambda: _stc_trimp_price(), lambda: _stc_trimp_fit(), lambda: _stc_week_trimp_bound(),
                  lambda: _stc_regime_assertive(), lambda: _stc_regime_gate(), lambda: _stc_regime_compare(),
                  lambda: _stc_regime_plan(), lambda: _stc_soft_acwr_none(), lambda: _stc_tissue_limiter(), lambda: _stc_meso_rephase(),
                  lambda: _stc_straddle_streak(), lambda: _stc_straddle_caps(),
