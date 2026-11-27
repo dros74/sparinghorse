@@ -55,7 +55,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.98.0"
+ENGINE_VERSION = "0.98.1"
 
 
 def _zones_asof(db, date_iso=None):
@@ -4384,6 +4384,7 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
     # the 0.1 km roundings: the lay moves in whole minutes, so a held run can sit that far under the
     # limit (0.3 km at 5:00/km, measured; a marathon week keeps its 0.15).
     _mp_lim = _lim_km if (long_max_bound or _race_held) else (_lr_km if _race_lim else None)
+    _mp_lim = min((lim for lim in (_mp_lim, long_km_cap) if lim is not None), default=None)
     _held_tol = 60.0 / easy_pace_sec + 0.15 if _race_lim else 0.15
     for i in easy_slots:
         is_long = (i == long_idx)
@@ -4413,11 +4414,14 @@ def _distribute_week(wk, start_monday, week_trimp, easy_pace_sec, zones=None, da
             # §LRMAX — the MP lay rounds its base to whole minutes and its km from two paces, so it can
             # publish 0.1 km or a minute past the limit that sized it; step the base down a minute at a
             # time until the published run holds the limit, as §PRO21 does for the easy long run below.
-            # Only when the limit is the cap in force: §PRO9's step keeps its own lay unchanged.
-            while (_mp_lim is not None and tr > EASY_TRIMP_PER_MIN
+            # SH-119 — the +10% step (§PRO9) is held here too, on every lay; the base steps down one
+            # whole minute at a time (re-rounding TRIMP could skip one).
+            base_min = sess["reps"][0]["minutes"]
+            while (_mp_lim is not None and base_min > 1
                    and (sess["km"] > _mp_lim + 1e-9 or sess["minutes"] > _lr_min)):
-                tr = round(tr - EASY_TRIMP_PER_MIN, 1)
+                tr = round((base_min - 1) * EASY_TRIMP_PER_MIN, 1)
                 sess = _build_long_mp(date, tr, mp_work, long_q, zones, easy_pace_sec)
+                base_min = sess["reps"][0]["minutes"]
             _held = long_step_capped or _race_held or (long_max_bound and _at_long_max(sess, long_km_cap, _lr_min,
                                                                                          _held_tol))
             if _held:                                   # §PRO9 / §LRMAX / §LRDIST — tell the truth about the cap

@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.98.1] - 2026-11-27
+
+### Fixed
+
+- **A long run with a marathon-pace or half-marathon-pace finish no longer rounds past the +10 % long-run step.**
+  The finish run's minutes and kilometres are rounded after the step sizes it, so the published run could be 0.1 km
+  over the step. It now steps its easy base down one whole minute at a time until the published run holds the step,
+  as the plain long run already did. Later weeks can shift a little because each week's step reads the long runs
+  actually published. A week whose long run was held back by the rounding can now carry slightly more load, up to the
+  next limit. (SH-119)
+
 ## [0.98.0] - 2026-11-27
 
 ### Added

@@ -9693,6 +9693,203 @@ def _stc_long_run_max():
                got={"violations": fails or "none", **detail})
 
 
+def _stc_long_run_step_mp():
+    """§PRO9 (SH-119) — published MP and half-finish long runs hold the step cap after rounding.
+    Locks a held run, its note and load; sweeps paces, caps and finish specs; checks minimal trims;
+    and keeps an existing post-rounding limit byte-identical. Pure."""
+    from datetime import date
+    fails, detail = [], {}
+    mon = date(2026, 11, 16)
+    wk = {"wk": 1, "km": 90, "runs": 5, "long": 40, "strides": 0, "phase": "peak", "role": "build",
+          "quality": [{"kind": "long_mp", "zone": "marathon", "frac": 0.10, "attach": "long",
+                       "label": "long-fast resilience run", "component": "resilience"}]}
+
+    def lay(easy, cap, week=None, frac=None, mp=None, builds=None):
+        w = dict(week or wk)
+        if frac is not None:
+            w["quality"] = [dict(w["quality"][0], frac=frac)]
+        mp = easy - 40 if mp is None else mp
+        zones = {"easy": easy, "easy_top": easy, "marathon": mp,
+                 "threshold": mp - 30, "interval": mp - 60}
+        budget = float(w["km"]) * (easy / 60.0) * E.EASY_TRIMP_PER_MIN
+        if builds is None:
+            return E._distribute_week(w, mon, budget, easy, zones, long_km_cap=cap)[0]
+        original = E._build_long_mp
+
+        def record(*args):
+            sess = original(*args)
+            builds.append(sess)
+            return sess
+
+        E._build_long_mp = record
+        try:
+            return E._distribute_week(w, mon, budget, easy, zones, long_km_cap=cap)[0]
+        finally:
+            E._build_long_mp = original
+
+    longest = lambda ss: max(ss, key=lambda x: x.get("km") or 0.0)
+    work_min = lambda s: sum((r.get("minutes") or 0) for r in (s.get("reps") or [])
+                             if r.get("effort") == "work")
+    trimp = lambda ss: round(sum(x.get("trimp") or 0.0 for x in ss), 1)
+    easy_km = lambda ss: round(sum(x.get("km") or 0.0 for x in ss if x.get("kind") == "easy"), 1)
+
+    def one_minute_longer(run, easy):
+        reps = [dict(r) for r in run["reps"]]
+        base = reps[0]
+        base["minutes"] += 1
+        base["km"] = round(base["minutes"] * 60 / easy, 1)
+        base["trimp"] = round(base["minutes"] * E.trimp_per_min("easy"), 1)
+        return {"km": round(sum(r["km"] for r in reps), 1),
+                "minutes": sum(r["minutes"] for r in reps)}
+
+    def effective_cap(run, step_cap, easy, spec_wk):
+        lr_km, lr_min = E._long_run_max(spec_wk)
+        finish = run["reps"][1]
+        max_km = E.math.floor(10 * min(lr_km, finish["km"] + max(0.0, lr_min - finish["minutes"])
+                                       * 60.0 / easy)) / 10
+        return min(step_cap, max_km), lr_min
+
+    # (a)/(b) the share clip redistributes; the post-rounding correction costs one easy minute
+    easy, trailing = 270, 16.4
+    cap = round(E.LONG_RUN_STEP_CAP * trailing, 1)
+    free, held = lay(easy, None), lay(easy, cap)
+    lf, lh = longest(free), longest(held)
+    detail["held"] = {"easy_pace": easy, "trailing_longest": trailing, "cap": cap,
+                      "free": [lf["km"], lf["minutes"]], "held": [lh["km"], lh["minutes"]],
+                      "trimp": [trimp(free), trimp(held)],
+                      "easy_km": [easy_km(free), easy_km(held)]}
+    if not lf["km"] > cap:
+        fails.append(f"(a) vacuous: the free long run is {lf['km']} km against a {cap} km cap")
+    if lh["km"] > cap + 1e-9:
+        fails.append(f"(a) published {lh['km']} km above the {cap} km step cap")
+    if not lh.get("long_step_capped") or lh.get("long_max_capped"):
+        fails.append(f"(a) flags: step={lh.get('long_step_capped')} max={lh.get('long_max_capped')}")
+    if "+10% long-run progression cap" not in (lh.get("note") or ""):
+        fails.append(f"(a) the note does not name the step: {lh.get('note')!r}")
+    if work_min(lh) != work_min(lf):
+        fails.append(f"(b) the finish changed: {work_min(lf)} -> {work_min(lh)} min")
+    if not easy_km(held) > easy_km(free) or abs(trimp(free) - trimp(held)) > 1.0:
+        fails.append(f"(b) redistribution/load: easy {easy_km(free)} -> {easy_km(held)} km, "
+                     f"TRIMP {trimp(free)} -> {trimp(held)}")
+
+    # (c) include a cap whose share clip does not fire, then sweep pace x cap x finish spec
+    round_wk = dict(wk, km=70, runs=3, long=20, phase="build")
+    round_cap = round(E.LONG_RUN_STEP_CAP * 21.4, 1)
+    round_run = longest(lay(255, round_cap, week=round_wk, frac=0.07))
+    detail["round_only"] = {"cap": round_cap, "km": round_run["km"],
+                            "step_flag": bool(round_run.get("long_step_capped"))}
+    if round_run.get("long_step_capped") or round_run["km"] > round_cap + 1e-9:
+        fails.append(f"(c) rounding-only lay: {round_run['km']} km against {round_cap}, "
+                     f"step={round_run.get('long_step_capped')}")
+    specs = ((wk, 0.10), (round_wk, 0.07),
+             (dict(wk, km=100, runs=6, long=35), 0.13))
+
+    def sweep(tag, sweep_specs, kind, cap_tag):
+        cases, over_count, over_cap, unflagged_over = 0, 0, [], 0
+        trimmed, not_minimal_count, not_minimal = 0, 0, []
+        for spec_wk, frac in sweep_specs:
+            for pace in range(255, 421, 15):
+                for trailing_i in range(140, 301, 4):
+                    trail = trailing_i / 10
+                    step_cap = round(E.LONG_RUN_STEP_CAP * trail, 1)
+                    builds = []
+                    ss = lay(pace, step_cap, week=spec_wk, frac=frac, builds=builds)
+                    run = next(s for s in ss if s.get("kind") == kind)
+                    cases += 1
+                    if run["km"] > step_cap + 1e-9:
+                        over_count += 1
+                        if not run.get("long_step_capped"):
+                            unflagged_over += 1
+                        if len(over_cap) < 8:
+                            over_cap.append({"phase": spec_wk["phase"], "week_km": spec_wk["km"],
+                                             "fraction": frac, "easy_pace": pace, "trailing": trail,
+                                             "cap": step_cap, "laid": run["km"],
+                                             "step_flag": bool(run.get("long_step_capped"))})
+                    if len(builds) > 1:
+                        trimmed += 1
+                        longer = one_minute_longer(run, pace)
+                        limit, lr_min = effective_cap(run, step_cap, pace, spec_wk)
+                        if not (longer["km"] > limit + 1e-9 or longer["minutes"] > lr_min):
+                            not_minimal_count += 1
+                            if len(not_minimal) < 8:
+                                not_minimal.append({"week_km": spec_wk["km"], "fraction": frac,
+                                                    "easy_pace": pace, "cap": step_cap,
+                                                    "base": run["reps"][0]["minutes"],
+                                                    "one_more": longer, "limit": limit,
+                                                    "lr_min": lr_min})
+        detail[tag] = {"cases": cases, "over_cap": over_count, "over_cap_examples": over_cap,
+                       "unflagged_over": unflagged_over, "trimmed": trimmed,
+                       "not_minimal_count": not_minimal_count, "not_minimal": not_minimal}
+        if cases < 200 or not trimmed:
+            fails.append(f"({cap_tag}) vacuous sweep: {cases} cases, {trimmed} trimmed")
+        if over_count:
+            fails.append(f"({cap_tag}) sweep published {over_count} runs above the cap, including "
+                         f"{unflagged_over} without the share flag; examples {over_cap}")
+        if not_minimal_count:
+            fails.append(f"(h) {tag}: {not_minimal_count} trimmed runs have a legal one-minute-longer "
+                         f"lay; examples {not_minimal}")
+
+    sweep("sweep", specs, "long_mp", "c")
+    half_specs = tuple((dict(spec_wk, race_type="half",
+                             quality=[dict(spec_wk["quality"][0], kind="long_hm", zone="half")]), frac)
+                       for spec_wk, frac in specs)
+    sweep("half_sweep", half_specs, "long_hm", "e")
+
+    # (d) an existing absolute-limit lay stays exactly as it was
+    limited = lay(375, 60.0, mp=335)
+    got_limited = [(s["date"], s["kind"], s["km"], s["minutes"], s["trimp"], s["note"],
+                    bool(s.get("long_step_capped")), bool(s.get("long_max_capped"))) for s in limited]
+    want_limited = [
+        ("2026-11-16", "easy", 13.6, 85, 140.5, "easy run", False, False),
+        ("2026-11-17", "easy", 13.6, 85, 140.5, "easy run", False, False),
+        ("2026-11-19", "easy", 13.6, 85, 140.5, "easy run", False, False),
+        ("2026-11-21", "easy", 13.6, 85, 140.5, "easy run", False, False),
+        ("2026-11-22", "long_mp", 34.3, 209, 364.6,
+         "long-fast resilience run — 165min easy base + 44min @ MP finish — held to the long-run limit "
+         "(35 km or 3 h 30 min, the shorter)", False, True),
+    ]
+    detail["existing_limit"] = got_limited
+    if got_limited != want_limited:
+        fails.append(f"(d) existing-limit lay changed: {got_limited}")
+
+    # (f) a tighter step cap, not the half's own distance, sizes this assertive lay
+    half_wk = half_specs[0][0]
+    half_cap, half_builds = 15.2, []
+    half_run = longest(lay(270, half_cap, week=half_wk, frac=0.05, builds=half_builds))
+    detail["half_race"] = {"cap": half_cap, "km": half_run["km"], "minutes": half_run["minutes"],
+                           "builds": len(half_builds)}
+    if half_run["kind"] != "long_hm":
+        fails.append(f"(f) half-race fixture laid {half_run['kind']}, not long_hm")
+    if half_run["km"] > half_cap + 1e-9:
+        fails.append(f"(f) half-race lay published {half_run['km']} km above {half_cap}")
+
+    # (g) with no short runs, the collapsed-week cap sizes the long run and the guard holds it
+    only_wk = dict(wk, km=30, runs=1, long=12, phase="build")
+    only_cap, only_builds = 15.2, []
+    only_ss = lay(270, only_cap, week=only_wk, frac=0.05, builds=only_builds)
+    only_run = longest(only_ss)
+    detail["long_only"] = {"cap": only_cap, "km": only_run["km"], "minutes": only_run["minutes"],
+                           "sessions": len(only_ss), "builds": len(only_builds),
+                           "step_flag": bool(only_run.get("long_step_capped"))}
+    if len(only_ss) != 1 or not only_run.get("long_step_capped") or len(only_builds) < 2:
+        fails.append(f"(g) collapsed-week guard was not exercised: {detail['long_only']}")
+    if only_run["km"] > only_cap + 1e-9:
+        fails.append(f"(g) long-only lay published {only_run['km']} km above {only_cap}")
+
+    # (i) the loop's TRIMP calculation returns exactly the requested whole base minute
+    bad_roundtrip = [base for base in range(1, 401)
+                     if round(round((base - 1) * E.EASY_TRIMP_PER_MIN, 1)
+                              / E.EASY_TRIMP_PER_MIN) != base - 1]
+    detail["roundtrip"] = {"bases": 400, "bad": bad_roundtrip}
+    if bad_roundtrip:
+        fails.append(f"(i) base-minute round trip failed for {bad_roundtrip}")
+    return _st("det", "long-run-step-mp",
+               "§PRO9 — published MP and half long runs hold the step cap after rounding; trims are "
+               "minimal, weekly load is kept, and an existing limit lay is unchanged",
+               passed=not fails, expect="published km <= cap; one more base minute fails; round trip exact",
+               got={"violations": fails or "none", **detail})
+
+
 def _stc_long_run_by_race():
     """§LRDIST (SH-143) — the long-run limit follows the race the week builds toward: half 26 km or
     2 h 30 min, 10 km 22 km or 2 h, 5 km 20 km or 1 h 45, at the run's planned pace, the shorter; any
@@ -27296,7 +27493,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_doubles_log(), lambda: _stc_dedup(db),
                  lambda: _stc_local_delete(), lambda: _stc_settings(), lambda: _stc_secrets(), lambda: _stc_copy_posture(db),
                  lambda: _stc_multi_a_chain(),
-                 lambda: _stc_periodize_chain(), lambda: _stc_taper_length(), lambda: _stc_long_run_max(), lambda: _stc_long_run_by_race(),
+                 lambda: _stc_periodize_chain(), lambda: _stc_taper_length(), lambda: _stc_long_run_max(), lambda: _stc_long_run_step_mp(), lambda: _stc_long_run_by_race(),
                  lambda: _stc_race_finish(), lambda: _stc_race_day_landing(),
                  lambda: _stc_race_session(),   # §RACE
                  lambda: _stc_tuneup_session(),  # §TT2
