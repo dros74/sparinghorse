@@ -1578,6 +1578,9 @@ CREATE TABLE IF NOT EXISTS selftest_runs (
 );
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- SH-136: the health check's write probe. One row, rewritten by every /healthz; no user data.
+CREATE TABLE IF NOT EXISTS health_probe (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT);
 """
 
 # A queryable per-run analysis table — one row per (non-dropped) run, every metric we capture, with
@@ -1707,7 +1710,52 @@ def db_unwritable():
     for p in (DB_PATH, DB_PATH.with_name(DB_PATH.name + "-wal"), DB_PATH.with_name(DB_PATH.name + "-shm")):
         if p.exists() and not os.access(p, os.W_OK):
             bad.append(p.name)
-    return bad
+    if bad:
+        return bad
+    probe = db_write_probe()
+    return [f"write probe: {probe}"] if probe else []
+
+
+def _sqlite_readonly(e):
+    """True for SQLite's read-only family (SQLITE_READONLY and its extended codes: _DBMOVED,
+    _RECOVERY, _CANTLOCK, _CANTINIT, _DIRECTORY …), whatever the message wording."""
+    code = getattr(e, "sqlite_errorcode", None)
+    if code is not None:
+        return (code & 0xFF) == sqlite3.SQLITE_READONLY
+    return "readonly database" in str(e)
+
+
+def _sqlite_errname(e):
+    return getattr(e, "sqlite_errorname", None) or type(e).__name__
+
+
+def db_write_probe():
+    """SH-136 — commit one row to `health_probe` on a fresh connection; None when it lands, else
+    SQLite's error name and message. The file-mode check above once said ok while every save
+    failed with 'attempt to write a readonly database', so the kernel's answer is not enough: only a
+    real write shows what SQLite will do. A busy or locked database (the nightly mid-write) is not a
+    failure, so the probe waits 2 s at most and then calls it writable."""
+    if READONLY:
+        return None
+    db = None
+    try:
+        db = sqlite3.connect(DB_PATH, timeout=2)
+        db.execute("PRAGMA busy_timeout=2000")
+        db.execute("INSERT OR REPLACE INTO health_probe (id, at) VALUES (1, ?)", (_now_iso(),))
+        db.commit()
+        return None
+    except sqlite3.Error as e:
+        code = getattr(e, "sqlite_errorcode", None)
+        if (code is not None and (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)) \
+                or (code is None and "locked" in str(e)):
+            return None
+        return f"{_sqlite_errname(e)}: {e}"
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
 
 
 def init_db():
@@ -7508,6 +7556,20 @@ def _unhandled_json_500(e):
             return response
         return e
     app.logger.exception("unhandled %s %s", request.method, request.path)
+    if isinstance(e, sqlite3.OperationalError) and _sqlite_readonly(e):
+        # SH-136 — say the cause on screen; the extended code (e.g. SQLITE_READONLY_DBMOVED) goes to
+        # the log so the next occurrence names its mechanism.
+        app.logger.error("database read-only: %s (%s)", _sqlite_errname(e), e)
+        msg = ("the database is read-only for the app, so nothing could be saved. Restarting the "
+               "container usually fixes it (it hands the data folder back to the app).")
+        if request.path.startswith("/api/") or request.path == "/healthz":
+            return jsonify(ok=False, error=msg, db_readonly=True), 503
+        return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<title>Sparing Horse — the database is read-only</title></head>"
+                "<body style=\"font-family:system-ui,sans-serif;max-width:38em;margin:4em auto;line-height:1.5\">"
+                "<h1 style=\"font-size:1.4em\">The database is read-only.</h1>"
+                "<p>Nothing could be saved. Restarting the container usually fixes it.</p>"
+                "</body></html>"), 503
     if request.path.startswith("/api/") or request.path == "/healthz":
         return jsonify(ok=False, error="internal error — the server log has the details"), 500
     return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"

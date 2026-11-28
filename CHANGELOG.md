@@ -10,6 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.98.2] - 2026-11-28
+
+### Fixed
+
+- **The health check now catches a database the app cannot write.** It used to ask the operating system whether the
+  database files were writable, and that answer can be "yes" while every save fails with "attempt to write a readonly
+  database". The check now saves one row to a scratch table of its own (no training data) and reports SQLite's own
+  error when that fails, so `/healthz` answers 503 and the container shows as unhealthy. A database that is only busy,
+  for example during the nightly sync, still counts as healthy. (SH-136)
+- **A save that fails on a read-only database says so.** Instead of "internal error", the screen now says the database
+  is read-only and that restarting the container usually fixes it. The server log records SQLite's exact error code.
+  (SH-136)
+
 ## [0.98.1] - 2026-11-27
 
 ### Fixed

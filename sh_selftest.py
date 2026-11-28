@@ -4011,6 +4011,122 @@ def _stc_db_unwritable():
     return _st("det", "db-unwritable", desc, passed=ok, output=out)
 
 
+def _stc_db_write_probe():
+    """SH-136 — /healthz commits a real write. Every save once failed with 'attempt to write a
+    readonly database' while the SH-60 file-mode check said ok. Fixture: a temp-dir WAL database with a
+    holding connection. (a) healthy: the probe lands its row; (b) a write transaction held elsewhere is
+    busy, not broken: no failure, back within 3 s; (c) files 0o444 with the kernel's answer faked to
+    "writable" (the file-mode check's blind spot): db_unwritable() names the probe's SQLITE_READONLY and private
+    /healthz answers 503 ok:false; (d) a real read-only OperationalError reaching the last-resort handler
+    says "read-only" on an /api path (JSON 503, db_readonly) and on a page (HTML 503); (e) the public box
+    never probes and the row is untouched; (f) healed files probe clean again."""
+    import os as _os
+    import sqlite3 as _sq
+    import tempfile as _tf
+    import time as _t
+    desc = ("SH-136 — /healthz commits a real write: a read-only database the file-mode check misses is "
+            "caught (503, SQLite's error named), a busy one is not a failure, and a failed save says "
+            "'read-only' on screen")
+    if _os.geteuid() == 0:
+        return _st("det", "db-write-probe", desc, skipped=True, note="root ignores file modes")
+    out, ok = [], True
+
+    def case(name, p, **kw):
+        nonlocal ok
+        out.append({"case": name, "passed": bool(p), **kw}); ok = ok and bool(p)
+
+    saved = (S.DB_PATH, S.READONLY, S._auth_user, S._AUTH_ACTIVE)
+    real_access = _os.access
+    tmp = S.Path(_tf.mkdtemp())
+    S.DB_PATH = tmp / "sparinghorse.db"
+    seeddb = S.connect_db(); seeddb.executescript(S.SCHEMA); seeddb.commit(); seeddb.close()
+    holder = _sq.connect(str(S.DB_PATH)); holder.execute("SELECT count(*) FROM meta").fetchall()
+    files = [S.DB_PATH] + [S.DB_PATH.with_name(S.DB_PATH.name + sfx) for sfx in ("-wal", "-shm")]
+
+    def chmod(mode):
+        for p in files:
+            if p.exists():
+                _os.chmod(p, mode)
+
+    def probe_row():
+        return holder.execute("SELECT at FROM health_probe WHERE id = 1").fetchone()
+
+    try:
+        S.READONLY = False
+        S._auth_user, S._AUTH_ACTIVE = (lambda: {"name": "owner"}), False
+        c = S.app.test_client()
+        # (a) healthy
+        res = S.db_write_probe(); row = probe_row()
+        case("healthy: probe None, its row written", res is None and row is not None, probe=res, row=row)
+        # (b) busy is not broken
+        lk = _sq.connect(str(S.DB_PATH), isolation_level=None); lk.execute("BEGIN IMMEDIATE")
+        t0 = _t.monotonic()
+        try:
+            res = S.db_write_probe()
+        finally:
+            lk.execute("ROLLBACK"); lk.close()
+        took = round(_t.monotonic() - t0, 2)
+        case("write lock held elsewhere: probe None within 3 s", res is None and took < 3, probe=res, seconds=took)
+        # (c) the file-mode check's blind spot
+        chmod(0o444)
+        _os.access = lambda *a, **k: True
+        try:
+            unw = S.db_unwritable()
+            r = c.get("/healthz"); h = r.get_json() or {}
+        finally:
+            _os.access = real_access
+        case("files read-only, kernel says writable: db_unwritable names the probe's SQLITE_READONLY",
+             len(unw) == 1 and unw[0].startswith("write probe: SQLITE_READONLY"), unwritable=unw)
+        case("…and private /healthz answers 503, ok false, db_writable false",
+             r.status_code == 503 and h.get("ok") is False and h.get("db_writable") is False,
+             status=r.status_code, body={k: h.get(k) for k in ("ok", "db_writable", "db_unwritable")})
+        # (d) the on-screen message, from a real read-only error
+        err = None
+        ro = _sq.connect(str(S.DB_PATH))
+        try:
+            ro.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sh136', 'x')"); ro.commit()
+        except _sq.OperationalError as e:
+            err = e
+        finally:
+            ro.close()
+        if err is None:
+            case("a write on the read-only files raises", False)
+        else:
+            with S.app.test_request_context("/api/plan/generate", method="POST"):
+                resp = S.app.make_response(S._unhandled_json_500(err))
+                body = resp.get_json() or {}
+            case("/api path: JSON 503, error says read-only, db_readonly true",
+                 resp.status_code == 503 and "read-only" in (body.get("error") or "") and body.get("db_readonly") is True,
+                 status=resp.status_code, body=body)
+            with S.app.test_request_context("/plan"):
+                resp = S.app.make_response(S._unhandled_json_500(err))
+                page = resp.get_data(as_text=True)
+            case("page path: HTML 503 that says read-only", resp.status_code == 503 and "read-only" in page,
+                 status=resp.status_code)
+        # (e) the public box never probes
+        chmod(0o644)
+        before = probe_row()
+        _t.sleep(0.01)
+        S.READONLY = True
+        res = S.db_write_probe(); after = probe_row()
+        S.READONLY = False
+        case("public box: probe None and the row untouched", res is None and before == after,
+             probe=res, before=before, after=after)
+        # (f) healed
+        unw = S.db_unwritable(); row = probe_row()
+        case("healed: db_unwritable() empty and the probe wrote again", unw == [] and row != before,
+             unwritable=unw, row=row)
+    finally:
+        _os.access = real_access
+        chmod(0o644)
+        try:
+            holder.close()
+        except Exception:
+            pass
+        (S.DB_PATH, S.READONLY, S._auth_user, S._AUTH_ACTIVE) = saved
+    return _st("det", "db-write-probe", desc, passed=ok, output=out)
+
+
 def _stc_profile_readonly():
     """_profile_cached on the public box (Gemini review 2026-08-21 #3, verified): the public container is
     tokenless and its DB mount is query_only, so a hover-profile cache miss must neither call the MCP nor
@@ -27556,7 +27672,8 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_taper(), lambda: _stc_taper_touch(db), lambda: _stc_freeze_continuity(), lambda: _stc_cap_truth_anchor(),
                  lambda: _stc_availability(), lambda: _stc_av_public_strip(),
                  lambda: _stc_mcp_session(), lambda: _stc_sync_lock(),
-                 lambda: _stc_scheduler_health(), lambda: _stc_db_unwritable(), lambda: _stc_selftest_subprocess(),
+                 lambda: _stc_scheduler_health(), lambda: _stc_db_unwritable(), lambda: _stc_db_write_probe(),
+                 lambda: _stc_selftest_subprocess(),
                  lambda: _stc_profile_readonly(),
                  lambda: _stc_quality_forward(), lambda: _stc_quality_forward_kinds(),
                  lambda: _stc_down_weeks(),
