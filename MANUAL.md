@@ -464,10 +464,12 @@ sharpening is in the freshness. Shorter races sharpen with a short tempo at thre
 week first. A row has the limit's name, a tag ("holds the week", "ran over" or "exempt in the peak"), a bar
 of what the week laid against the ceiling, a plain sentence with that week's own numbers, and a basis
 badge. The limits are the load ratio, the long-run step, the long-run limit, impact load for the week, impact load for a single
-run, weeks near the ceiling, and fitness gain per week. When training already done takes a week past the fitness-gain limit, the row reads "ran over": that limit does not cut the days ahead to take the extra back. If none binds, the card says no limit binds this
+run, weeks near the ceiling, and fitness gain per week, plus your weekly limit when you have set one (see Settings).
+Your weekly limit is named as holding a week only when it did; it is never shown as the nearest limit. When training already done takes a week past the fitness-gain limit, the row reads "ran over": that limit does not cut the days ahead to take the extra back. If none binds, the card says no limit binds this
 week. The badge says where the ceiling comes from: **Literature** (published science or an established
 coaching convention), **Fitted to one runner** (measured on the calibration athlete's history; a starting
-point for anyone else) or **Structural** (a definition or a window, not a safety threshold).
+point for anyone else), **Structural** (a definition or a window, not a safety threshold) or **Your setting** (a
+number you chose in Settings).
 
 **Why, and the source.** The button on each row opens a panel: This week, What it is, The rule, Where the
 number comes from (named citations with what they found), How the app uses it, Caveat, and what the basis
@@ -1026,6 +1028,15 @@ system, links, backup and export). The blocks:
   the long run, so on 3 runs a week it carries one mid-week quality session, not two. A limit of 5 or 6
   changes little: it stops the plan adding a sixth day when a week would need one. Working the plan out
   twice makes generating it take about twice as long.
+- **Most km a week** — the most kilometres of training you want in any week, from `10` to `300`, in
+  kilometres whatever your distance units (1 mi = 1.609 km). Leave it empty for no limit: the plan's other
+  limits decide. With a number set, no week is laid longer than that. It works like the plan's other
+  limits: each week gets the most load that fits under your limit and under all the others, so it only
+  ever lowers a week. The runs you have already done this week count towards it, and once a week has
+  reached it nothing more is laid that week. A race does not count and is never shortened. When your
+  limit is what holds a week, the week's limits say so. A week with a threshold run can sit a little
+  under the limit: the week is sized before the threshold run is put in, and a faster run carries the
+  same load in fewer kilometres.
 - **Taper length (weeks)** — how many weeks before an A-race the plan tapers, counting the race week. Leave
   it empty for the automatic rule: 3 weeks when the road to the race spans 16 weeks or more, otherwise 2.
   Set **2** or **3** to choose. A choice moves weeks between the Peak and the Taper only: the Base, the Build

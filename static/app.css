@@ -1322,6 +1322,7 @@ details.section > summary:focus-visible{outline:2px solid var(--focus);outline-o
 .basis.L{background:color-mix(in oklab,var(--ok),transparent 84%);color:var(--ok-ink)}
 .basis.A{background:color-mix(in oklab,var(--accent),transparent 82%);color:var(--accent-ink)}
 .basis.S{background:var(--surface2);color:var(--muted)}
+.basis.U{background:color-mix(in oklab,var(--text),transparent 88%);color:var(--text)}
 .limtbl .basis{background:var(--surface);border:1px solid var(--line)}   /* an opaque chip, so its ink holds on the holding row's tint */
 .limsrc{background:var(--bg);border:1px solid var(--line);border-radius:3px;padding:16px;margin:2px 0 12px;font-size:13px;line-height:1.55}
 .limsrc p{margin:0 0 10px}

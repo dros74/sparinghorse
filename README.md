@@ -222,6 +222,7 @@ demo reseed per ten seconds across all visitors (see *Configuration*).
 | `SH_ATHLETE_AGE` / `SH_MANUAL_LTHR` | age in years; a field-tested lactate-threshold HR (Settings overrides both) |
 | `SH_LONG_RUN_DAY` / `SH_REST_DAY_RANK` | the shape of the week: one weekday, and a ranked list of rest days (`fri,mon,wed`); Settings overrides |
 | `SH_MAX_RUNS` | the most runs a week, `3` to `6`; empty = the plan chooses; Settings overrides |
+| `SH_WEEK_KM_MAX` | the most km of training a week, `10` to `300`; empty = no limit; Settings overrides |
 | `SH_TAPER_WEEKS` | taper length before an A-race: `2` or `3` weeks; empty = automatic (3 on a road of 16 weeks or more, else 2); Settings overrides |
 | `SH_HOUSE_URL` / `SH_HOUSE_NAME` | optional back-link in the header |
 | `SH_PRIVATE_URL` | public box: an optional "Log in" link to your private console |

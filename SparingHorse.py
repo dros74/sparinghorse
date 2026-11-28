@@ -86,6 +86,7 @@ from sh_engine import (
     TAPER_BOTTOM, TAPER_LONG_FRAC, TAPER_SHARP_FRAC, TAPER_TOP, TAU_ATL, TAU_CTL,
     WEEK_TRIMP_SEARCH_MAX, set_day_preferences, trimp_per_min,
     MAX_RUNS_RANGE, set_max_runs, max_runs, _cap_runs,                     # SH-142
+    WEEK_KM_MAX_RANGE, set_week_km_max, week_km_max,                       # SH-72
     DEFAULT_TRIMP_PER_MIN, refit_trimp_prices, sync_trimp_prices, trimp_price_status,   # SH-151
     V5K_VVO2MAX_FRAC, _actual_week_caps, _adj_directive, _adj_fingerprint, _adj_summary,
     _apply_adjustment, _athlete_age, _av_blocked_dates, _av_run_days, _build_long_mp,
@@ -1988,6 +1989,11 @@ def validate_setting(key, value):
         _v = value.strip()
         if not (_v.isascii() and _v.isdigit()) or not (lo <= int(_v) <= hi):   # "³".isdigit() is True
             return False, f"a whole number of runs, {lo} to {hi} (or empty for no limit)"
+    if key == "week_km_max" and value.strip():                         # SH-72
+        lo, hi = WEEK_KM_MAX_RANGE
+        _v = value.strip()
+        if not re.fullmatch(r"[0-9]+(\.[0-9])?", _v) or not (lo <= float(_v) <= hi):
+            return False, f"a distance in km, {lo} to {hi} (or empty for no limit)"
     if key == "taper_weeks" and value.strip() and value.strip() not in ("2", "3"):
         return False, "2 or 3 weeks (or empty for automatic: 3 on a road of 16 weeks or more, else 2)"
     if key == "athlete_age" and value.strip():
@@ -2051,6 +2057,7 @@ def apply_settings_overrides(db):
         _resolve_setting(db, SETTINGS_BY_KEY["long_run_day"])[0],
         _resolve_setting(db, SETTINGS_BY_KEY["rest_day_rank"])[0])
     set_max_runs(_resolve_setting(db, SETTINGS_BY_KEY["max_runs_per_week"])[0])   # SH-142
+    set_week_km_max(_resolve_setting(db, SETTINGS_BY_KEY["week_km_max"])[0])     # SH-72
     # SH-151 — the price ladder in force today, from the refit record in meta (none ⇒ the shipped
     # table). `generate_plan` re-checks it for its own day, so this only serves the readers outside a
     # plan generation; a no-op while nothing changed.
@@ -8465,6 +8472,7 @@ _PV_WEEK = {"adjusted": True, "clipped": True, "deload_forced": True, "deload_pu
                        "acwr": _PV_LIMIT_AXIS, "long_step": _PV_LIMIT_AXIS, "eq_week": _PV_LIMIT_AXIS,
                        "long_max": {**_PV_LIMIT_AXIS, "km": True, "max_km": True},   # §LRMAX
                        "eq_session": _PV_LIMIT_AXIS, "chronic": _PV_LIMIT_AXIS,
+                       "week_km": {**_PV_LIMIT_AXIS, "carved": True},   # SH-72 — the athlete's weekly limit
                        "tissue": {"streak": True, "limit": True, "headroom": True, "binds": True, "basis": True, "unit": True,
                                   "exempt": True, "note": True},   # §MESO4 — the peak exemption, named
                        "risk": {"axis": True, "cohort": True, "note": True, "n": True, "basis": True, "read": True}},

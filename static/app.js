@@ -2009,17 +2009,24 @@ const weekDates = mon => { const d=new Date(mon+"T00:00:00Z"), out=[];
 // week was laid at, and which one HELD the week. `basis` says where the ceiling comes from
 // (L literature · A fitted · S structural). SH-86 turns each row into the reason and the source:
 // a plain sentence about THIS week, and on click the named study or guideline behind the number.
-const LIMIT_NAMES={acwr:"load ratio",long_step:"long-run step",long_max:"long-run limit",eq_week:"impact load, week",eq_session:"impact load, single run",tissue:"weeks near the ceiling",chronic:"fitness gain per week"};
+const LIMIT_NAMES={week_km:"your weekly limit",acwr:"load ratio",long_step:"long-run step",long_max:"long-run limit",eq_week:"impact load, week",eq_session:"impact load, single run",tissue:"weeks near the ceiling",chronic:"fitness gain per week"};
 const BASIS={
   L:{label:"Literature", desc:"Literature: published science or an established coaching convention."},
   A:{label:"Fitted to one runner", desc:"Fitted: measured on the history of the athlete this engine was calibrated on. If that is not you, treat the number as a starting point."},
-  S:{label:"Structural", desc:"Structural: a definition or a window, not a safety threshold."}};
+  S:{label:"Structural", desc:"Structural: a definition or a window, not a safety threshold."},
+  U:{label:"Your setting", desc:"Your setting: a number you chose in Settings, not one the app works out."}};
 const limV=(v,u)=>(v==null)?v:(u==="km"||u==="eq-km")?U.d(v):v;            // a limit's number, in the display unit
 const limU=u=>u==="km"?U.unit:u==="eq-km"?"eq-"+U.unit:u;
 // SH-86 — the source behind each number the plan shows: what it is, the rule, where the number comes
 // from, how the engine uses it. Generic on purpose: every install reads it, so nothing here names one
 // runner's history as the reader's own.
 const PLAN_SOURCES={
+  week_km:{title:"Your weekly limit", basis:"U",
+    what:"The most kilometres of training you want in any one week. You set it in Settings, under Athlete: Most km a week.",
+    rule:"No week is laid longer than this. Runs already done this week count towards it. A race does not count and is never shortened.",
+    refs:[{cite:"Your own setting.", finding:"The app never chooses this number. Left empty, there is no limit and the other limits decide."}],
+    use:"A ceiling like the others: each week is laid at the most load that fits under it and under every other limit. It only ever lowers a week. A week is sized before its threshold run is carved in, and a faster run carries the same load in fewer kilometres, so such a week can sit a little under the limit.",
+    caveat:""},
   chronic:{title:"Fitness gain per week", basis:"L",
     what:"How much fitness may rise in one week. Fitness here is CTL: the average training load of the last 42 days.",
     rule:"At most +5 CTL points a week.",
@@ -2106,7 +2113,7 @@ function longMaxTip(w){
     +" The rest of the week's volume is on the easy runs; weekly load unchanged.";
 }
 // one-line credit per limit, for the tile (SH-86)
-const SOURCE_SHORT={chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"app convention (3:1 coaching practice)"};
+const SOURCE_SHORT={week_km:"your setting", chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"app convention (3:1 coaching practice)"};
 // the source panel for one limit (SH-86): every text escaped; an unknown key is no panel.
 // SH-86c — in three parts (top / left / right) so a panel can lay the sections in two columns
 // (.srccols): the week line, the what and the rule on the left; the named sources, the use, the
@@ -2148,6 +2155,15 @@ function limitSentence(k, ax, w, L){
     return L.binding===k ? `Fitness rises ${laid} this week, the most allowed.${sized}`
                          : `Fitness rises ${laid} of the ${ceiling} allowed.`;
   }
+  if(k==="week_km"){
+    const lim=`${v(ax.ceiling)} ${limU(ax.unit)}`, laid=`${v(ax.laid)} ${limU(ax.unit)}`;
+    if(ax.laid>ax.ceiling+0.15)
+      return `${laid} this week, past your limit of ${lim}: the runs already done went over it, so nothing more is laid this week.`;
+    if(L.binding===k)
+      return `${laid} of training, held by your limit of ${lim}.${sized}`
+        +(ax.carved?" Its threshold run carries the same load in fewer kilometres, so the week sits a little under it.":"");
+    return `${laid} of training; your limit is ${lim}.`;
+  }
   if(k==="acwr")
     return `This week's load is ${v(ax.laid,2)}× the base on the shape-neutral reading; the plan sizes it at or under ${v(ax.ceiling,2)}.${sized}`;
   if(k==="long_step"){
@@ -2185,7 +2201,7 @@ function limitSentence(k, ax, w, L){
 const limSrc=el=>{ const g=el&&el.closest(".limrow"); return g?g.querySelector(".limsrc"):null; };
 function limitsHtml(L, w, every){
   if(!L) return "";
-  const order=["chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>L[k]);
+  const order=["week_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>L[k]);
   if(!order.length) return "";
   order.sort((a,b)=>(a===L.binding?0:1)-(b===L.binding?0:1));   // the one that held the week first
   // The plan tile already lists every limit as a one-line bar, so the pane opens on the limit that
@@ -2846,7 +2862,7 @@ function renderPlan(p){
 
   // — tile 2: what holds this week (the binding limit, then the rest compact) —
   const LW=curIt&&curIt.w.limits;
-  const limOrder=["chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>LW&&LW[k]);
+  const limOrder=["week_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>LW&&LW[k]);
   const limVal=(k,ax)=>k==="tissue"?`${ax.streak} of ${ax.limit} weeks`
     :k==="chronic"?`${ax.laid>=0?"+":""}${Number(ax.laid).toFixed(1)} of ${ax.ceiling>=0?"+":""}${Number(ax.ceiling).toFixed(1)} CTL`
     :`${limV(ax.laid,ax.unit)} of ${limV(ax.ceiling,ax.unit)} ${limU(ax.unit)}`;
@@ -3959,7 +3975,7 @@ if(_hform) _hform.addEventListener("submit", async e=>{
 // posts only the changed fields inside it and any key pasted into it, so a Save on Athlete never
 // touches Connections. A setting the app adds later lands on Athlete until this table names its tab.
 const SETTINGS_TABS = {
-  athlete: ["athlete_age","manual_lthr","units","long_run_day","rest_day_rank","max_runs_per_week","taper_weeks"],
+  athlete: ["athlete_age","manual_lthr","units","long_run_day","rest_day_rank","max_runs_per_week","week_km_max","taper_weeks"],
   console: ["house_url","house_name","private_url"]
 };
 function settingField(s){

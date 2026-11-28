@@ -10,6 +10,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.99.0] - 2026-11-29
+
+### Added
+
+- **A weekly distance limit.** Settings → Athlete → Most km a week (10 to 300 km, env `SH_WEEK_KM_MAX`). No week
+  is laid with more kilometres of training than this. It works like the plan's other limits: each week gets the
+  most load that fits under it and under all the others, so it only ever lowers a week. The runs already done
+  this week count towards it, and once a week has reached it nothing more is laid that week. A race does not
+  count and is never shortened. When it holds a week, the week's limits name it ("Your weekly limit", with a
+  "Your setting" badge). A week with a threshold run can sit a little under the limit, because the week is
+  sized before the threshold run is put in and a faster run carries the same load in fewer kilometres. With no
+  limit set, every plan is unchanged. (SH-72)
+
+### Fixed
+
+- **A fitter runner's biggest weeks are no longer sized by the search's range.** The weekly load search tried
+  loads up to 1,000 TRIMP, a range meant never to matter because a real limit always stops the search first. At
+  high fitness the fitness-gain limit allows more than that, so the biggest weeks sat at the top of the range with
+  no limit holding them. A week that reaches the top now searches a wider range and takes that answer when a
+  limit stops it there: the fitness-gain limit, the load ratio, or your weekly limit if you set one. Every other
+  week comes out exactly as before. A week that no limit stops at all, which can happen in a week with away days,
+  keeps the answer it had. (SH-72)
+
 ## [0.98.2] - 2026-11-28
 
 ### Fixed

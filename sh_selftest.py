@@ -19658,18 +19658,30 @@ def _stc_week_trimp_bound():
         allowance an assertive block returns must sit clear of WEEK_TRIMP_SEARCH_MAX. A search that
         returns its own ceiling is not a governed week, it is a clipped one.
     (d) MONOTONE. A larger bound may never yield a SMALLER block — the bound only ever removes a clip.
+    (e) SH-72 — AT HIGH FITNESS TOO. (a)–(c) run at CTL 78, where the chronic ramp allows ~800 TRIMP, so
+        they could not see the day a fitter runner outgrew the bound: a projected peak at CTL ~140 sat at
+        1000 with only the long-run limit binding. A week pinned at the top now searches a doubled range
+        and keeps that answer when a test stops it there. A CTL-140 block must be identical at the base
+        and at 2× it, its largest week above the base and clear of the widest range — and with the
+        widening off (the old engine) the same block must pin to 1000, so this limb is seen to fail on
+        the behaviour it replaced.
+    (f) SH-72 — A WEEK NO TEST BINDS KEEPS THE FIRST RANGE'S ANSWER. An away week at CTL 140 on 3 runs
+        (its runs at their caps, SH-145) runs to the top of any range: on a flat 2000 its intent grows,
+        which proves the fixture is such a week, and with the widening on it must come out exactly as
+        on the flat 1000. (b) turns the widening off, or a quartered range would be widened back.
 
     Pure/in-memory."""
     from datetime import date
     fail = []
     z = {"easy_top": 400, "easy": 420, "threshold": 320, "interval": 290, "marathon": 360}
 
-    def block(bound):
-        undo = _patch_globals(WEEK_TRIMP_SEARCH_MAX=bound)
+    def block(bound, seed=(78.0, 82.0), km=44, longs=(14.0, 15.0, 16.0, 17.0), fixed=False):
+        # `fixed` holds the range at `bound` (no widening of a pinned week): the engine before SH-72
+        undo = _patch_globals(WEEK_TRIMP_SEARCH_MAX=bound, **({"WEEK_TRIMP_SEARCH_WIDEN": 0} if fixed else {}))
         try:
-            weeks, _ = S.generate_block(S.base_shape(8, 44), date(2026, 8, 3), 78.0, 82.0, 420.0,
+            weeks, _ = S.generate_block(S.base_shape(8, km), date(2026, 8, 3), seed[0], seed[1], 420.0,
                                         zones=z, regime="assertive",
-                                        recent_longs=[14.0, 15.0, 16.0, 17.0])
+                                        recent_longs=list(longs))
         finally:
             undo()
         return ([(w.get("wk"), round(w.get("km") or 0.0, 1), round(w.get("trimp_total") or 0.0, 1))
@@ -19686,12 +19698,47 @@ def _stc_week_trimp_bound():
         fail.append(f"the search returned (near) its own ceiling: {mx_1x:.1f} "
                     f"vs bound {S.WEEK_TRIMP_SEARCH_MAX}")
     low = S.WEEK_TRIMP_SEARCH_MAX / 4.0
-    at_lo, km_lo, mx_lo = block(low)                                          # (b)
+    at_lo, km_lo, mx_lo = block(low, fixed=True)                              # (b)
     if km_lo >= km_1x - 0.5:
         fail.append(f"a bound of {low} did NOT shrink the block ({km_lo} vs {km_1x} km) — tooth (a) "
                     f"cannot see a binding bound")
     if km_2x < km_1x - 0.5:                                                   # (d)
         fail.append(f"a LARGER bound produced a smaller block: {km_1x} → {km_2x} km")
+    hi = dict(seed=(140.0, 145.0), km=90, longs=(32.0, 33.0, 34.0, 35.0))     # (e) SH-72
+    at_h1, km_h1, mx_h1 = block(S.WEEK_TRIMP_SEARCH_MAX, **hi)
+    at_h2, km_h2, _mxh2 = block(S.WEEK_TRIMP_SEARCH_MAX * 2, **hi)
+    _old, _old_km, mx_old = block(1000.0, fixed=True, **hi)
+    widest = S.WEEK_TRIMP_SEARCH_MAX * 2 ** E.WEEK_TRIMP_SEARCH_WIDEN
+    if at_h1 != at_h2:
+        fail.append(f"(e) at CTL 140 doubling the base CHANGED the block: "
+                    f"{[(a, b) for a, b in zip(at_h1, at_h2) if a != b][:3]}")
+    if not (S.WEEK_TRIMP_SEARCH_MAX < mx_h1 < widest - 1.0):
+        fail.append(f"(e) at CTL 140 the largest week is {mx_h1:.1f}: not held by a test above the first "
+                    f"range ({S.WEEK_TRIMP_SEARCH_MAX}) and clear of the widest ({widest})")
+    if mx_old < 1000.0 - 1.0:
+        fail.append(f"(e) with the widening off the CTL-140 block did not pin to 1000 ({mx_old:.1f}): "
+                    "this limb cannot see the defect it guards")
+    away = {(date(2026, 8, 3) + S.timedelta(days=d)).isoformat() for d in range(5)}    # (f) — week 1, so no
+    #                                                    earlier week (clipped at CTL 140, now widened) moves it
+
+    def away_block(bound, fixed):
+        shp = S.base_shape(6, 90)
+        for w in shp:
+            w["runs"] = 3
+        undo = _patch_globals(WEEK_TRIMP_SEARCH_MAX=bound, **({"WEEK_TRIMP_SEARCH_WIDEN": 0} if fixed else {}))
+        try:
+            ws_, _ = S.generate_block(shp, date(2026, 8, 3), 140.0, 145.0, 420.0, zones=z, regime="assertive",
+                                      recent_longs=[32.0, 33.0, 34.0, 35.0], blocked=away)
+        finally:
+            undo()
+        w1 = ws_[0]
+        return (w1["start"], w1.get("intent_km"), round(w1.get("km") or 0.0, 1),
+                [(x["date"], x.get("kind"), x.get("km")) for x in w1["sessions"]])
+    aw_1000, aw_2000, aw_now = away_block(1000.0, True), away_block(2000.0, True), away_block(1000.0, False)
+    if aw_2000 == aw_1000:
+        fail.append("(f) fixture: the away week comes out the same on a flat 2000 — it is not a week no test binds")
+    if aw_now != aw_1000:
+        fail.append(f"(f) a week no test binds moved with the widening: {aw_1000[:3]} → {aw_now[:3]}")
 
     return _st("det", "week-trimp-bound",
                "§TP2 the weekly-load search's `hi` is a RANGE, never a ceiling: doubling "
@@ -19704,7 +19751,289 @@ def _stc_week_trimp_bound():
                       f"max weekly allowance clear of the bound; quartered bound strictly smaller",
                got={"bound": S.WEEK_TRIMP_SEARCH_MAX, "km_at_bound": km_1x, "km_at_2x": km_2x,
                     "km_at_quarter_bound": km_lo, "max_week_trimp": round(mx_1x, 1),
+                    "ctl140": {"max_week_trimp": round(mx_h1, 1), "km": km_h1, "km_at_flat_1000": _old_km},
+                    "away_week_intent": {"flat_1000": aw_1000[1], "flat_2000": aw_2000[1],
+                                         "widening": aw_now[1]},
                     "failures": fail or "none"})
+
+
+def _stc_week_km_limit():
+    """SH-72 — the athlete's weekly distance limit (Settings → Athlete → Most km a week) is a load
+    ceiling: every search and lay judge refuses a week whose training km exceed it, so each week is laid
+    at the most load that fits under it and every other ceiling. Limbs:
+
+    (a) INERT. No limit ⇒ no `week_km` axis. A limit above every week (300) lays the same sessions as no
+        limit and never reads as holding a week.
+    (b) IT HOLDS, assertive. A CTL-140 base block laid at 94–100 km/week uncapped, limit 90: no week's
+        training km over 90, and every week the limit lowered names it (`binding` = week_km, `binds`).
+    (c) A CARVED THRESHOLD RUN. The search sizes a week before its threshold run is carved in, and the
+        faster run carries the same load in fewer km, so a held week can sit under the limit. It still
+        reads as held; a week the chronic ramp stopped under the limit does not. Tooth: `_week_km_held` stubbed False ⇒ the carved week loses it.
+    (d) CAUTION too: the limit is the athlete's, not a governor's, so the conservative regime keeps it.
+    (e) A RACE does not count and is never shortened: a 10 km tune-up on Sunday keeps its 10 km; a limit
+        above the week's other runs leaves them as laid without it, a limit below holds them alone.
+    (f) A PART-RUN WEEK counts the km already run: 12 km on Monday, limit 40 ⇒ the days ahead are cut so
+        the week (run + ahead) stays within 40.
+    (g) PAST IT ALREADY: 45 km run by Tuesday, limit 40 ⇒ nothing more is laid; the axis reads over
+        (laid above the ceiling, not holding), since nothing takes back km already run.
+    (h) SETTINGS: the parser is forgiving (a typo is no limit, never a broken plan), the settings layer
+        refuses bad input out loud, and `apply_settings_overrides` publishes a saved value.
+    (i) TOOTH: `_week_km_over` stubbed False ⇒ (b)'s weeks run past the limit again.
+    From the review (28 Nov): (j) TWO RACES in a week: only the race `_place_race` lays is left out; the
+        other race day keeps its training run, which counts, so the week stays within the limit. (k) A RACE
+        ALREADY RUN this week comes off the km run (`_week_race_km_run`, off the db), so it does not cost
+        the days ahead. (l) A CHECK-IN that eases a held week afterwards sized it: the week does not read
+        held. (m) A PART-RUN week short of Monday's held lay (days missed) does not read held."""
+    import sqlite3 as _sq
+    from datetime import date, timedelta
+    fails, got = [], {}
+    prev = E.week_km_max()
+    z = {"easy_top": 400, "easy": 420, "threshold": 320, "interval": 290, "marathon": 360}
+    mon = date(2026, 8, 3)
+
+    def hi_block(lim, shape, regime="assertive", **stubs):
+        undo = _patch_globals(_WEEK_KM_MAX=lim, **stubs)
+        try:
+            return S.generate_block(shape, mon, 140.0, 145.0, 420.0, zones=z, regime=regime,
+                                    recent_longs=[32.0, 33.0, 34.0, 35.0])[0]
+        finally:
+            undo()
+
+    def keys(weeks):
+        return [[(x["date"], x.get("kind"), x.get("km")) for x in w["sessions"]] for w in weeks]
+
+    km = lambda w: round(E._week_km(w["sessions"]), 1)
+    ax = lambda w: (w.get("limits") or {}).get("week_km")
+    try:
+        # (a)
+        free = hi_block(None, S.base_shape(6, 90))
+        if any(ax(w) for w in free):
+            fails.append("(a) a week carries a week_km axis with no limit set")
+        loose = hi_block(300.0, S.base_shape(6, 90))
+        if keys(loose) != keys(free):
+            fails.append("(a) a limit of 300 km changed the sessions of a block laid under it")
+        if any((ax(w) or {}).get("binds") for w in loose) or not all(ax(w) for w in loose):
+            fails.append(f"(a) a 300 km limit reads wrong: {[ax(w) for w in loose][:2]}")
+        # (b)
+        capped = hi_block(90.0, S.base_shape(6, 90))
+        got["b"] = {"free": [km(w) for w in free], "capped": [km(w) for w in capped]}
+        over = [(w["start"], km(w)) for w in capped if km(w) > 90.0 + 0.05]
+        if over:
+            fails.append(f"(b) weeks over the 90 km limit: {over}")
+        if not any(km(w) > 90.0 for w in free):
+            fails.append("(b) fixture: no week of the uncapped block is over 90 km")
+        for wf, wc in zip(free, capped):
+            if km(wf) > 90.0 and not ((ax(wc) or {}).get("binds") and wc["limits"].get("binding") == "week_km"):
+                fails.append(f"(b) {wc['start']}: lowered by the limit ({km(wf)} → {km(wc)}) but not named: "
+                             f"{ax(wc)}, binding {wc['limits'].get('binding')}")
+        # (c)
+        Q = [{"kind": "interval", "zone": "interval", "frac": 0.12, "structure": "intervals", "rep_min": 3,
+              "rec_min": 2, "label": "VO2", "component": "vo2max", "rot": 3},
+             {"kind": "tempo", "zone": "threshold", "frac": 0.08, "structure": "continuous", "carve": True,
+              "label": "threshold run", "component": "ssmax", "rot": 3},
+             {"kind": "long_mp", "zone": "marathon", "frac": 0.1, "attach": "long", "label": "long-fast",
+              "component": "resilience"}]
+        pk = lambda: [{"wk": i, "km": 90, "runs": 5, "long": 28, "strides": 2, "role": "build", "phase": "peak",
+                       "intent": "Peak — sharpen",
+                       "quality": [dict(q) for q in (Q if i != 2 else (Q[0], Q[2]))]} for i in (1, 2, 3)]
+        held = hi_block(92.0, pk())
+        stub = hi_block(92.0, pk(), _week_km_held=lambda *a, **k: False)
+        got["c"] = [(km(w), (ax(w) or {}).get("binds")) for w in held]
+        carved = [w for w in held if any(x.get("rot") is not None for x in w["sessions"])]
+        under = [w for w in carved if km(w) < 92.0 - 0.15 and km(w) > 90.0]
+        if not under:
+            fails.append(f"(c) fixture: no carved week laid between 90 and the 92 km limit: {got['c']}")
+        for w in under:
+            if not (ax(w) or {}).get("binds"):
+                fails.append(f"(c) {w['start']}: a carved week held by the limit ({km(w)} km) does not say so")
+        if (ax(held[0]) or {}).get("binds") or held[0]["limits"].get("binding") == "week_km":
+            fails.append(f"(c) week 1, stopped by the chronic ramp at {km(held[0])} km, is credited to the limit")
+        if any((ax(s) or {}).get("binds") for s, w in zip(stub, held) if w in under):
+            fails.append("(c) tooth: with the probe stubbed off the carved week still reads held — the limb proves nothing")
+        # (d)
+        cau = hi_block(60.0, S.base_shape(4, 90), regime="caution")
+        cau0 = hi_block(None, S.base_shape(4, 90), regime="caution")
+        if not any(km(w) > 61.0 for w in cau0):
+            fails.append(f"(d) fixture: the uncapped caution block is not over 60 km: {[km(w) for w in cau0]}")
+        if any(km(w) > 60.05 for w in cau) or not all(ax(w) for w in cau):
+            fails.append(f"(d) caution: {[(km(w), ax(w)) for w in cau]}")
+        # (e) — a 10 km tune-up on the Sunday of week 1
+        easy = 390
+        zs = {"easy_top": easy, "easy": 420, "marathon": 350, "threshold": 330, "interval": 310}
+        tpk = (easy / 60.0) * E.EASY_TRIMP_PER_MIN
+        mon2 = date(2026, 11, 2)
+        sh = lambda: [{"wk": i + 1, "km": 50, "runs": 5, "long": 15, "strides": 0, "quality": [],
+                       "intent": "Build — general"} for i in range(2)]
+        A = dict(regime="assertive", last_nondown=50 * tpk, recent_longs=[14.0] * 4, recent_eq=[50.0] * 4,
+                 recent_session_eq=[15.0] * 4)
+        race = {"date": (mon2 + timedelta(days=6)).isoformat(), "km": 10.0, "pace_sec": 330, "zone": "threshold",
+                "label": "tune-up", "tune_up": True}
+
+        def race_wk(lim):
+            undo = _patch_globals(_WEEK_KM_MAX=lim)
+            try:
+                return E.generate_block(sh(), mon2, 50.0, 55.0, easy, zones=zs, race=race, **A)[0][0]
+            finally:
+                undo()
+        r0, r35, r25 = race_wk(None), race_wk(35.0), race_wk(25.0)
+        got["e"] = {"none": km(r0), "35": km(r35), "25": km(r25)}
+        for tag, w in (("none", r0), ("35", r35), ("25", r25)):
+            rs = [x for x in w["sessions"] if x.get("race")]
+            if len(rs) != 1 or abs((rs[0].get("km") or 0) - 10.0) > 0.05:
+                fails.append(f"(e) limit {tag}: the race is not kept at 10 km: {rs}")
+        if not km(r0) > 25.0 + 1.0:
+            fails.append(f"(e) fixture: the week's other runs ({km(r0)} km) do not exceed 25")
+        if keys([r35]) != keys([r0]):
+            fails.append(f"(e) a 35 km limit above the other runs ({km(r0)} km) changed the week: the race counted")
+        if km(r25) > 25.05 or not (ax(r25) or {}).get("binds"):
+            fails.append(f"(e) a 25 km limit: other runs {km(r25)} km, axis {ax(r25)}")
+
+        # (f), (g) — a part-run week, Tuesday, Monday a run day
+        def strad(lim, actuals):
+            c = E._ewma_step(50.0, 0.0, E.TAU_CTL)
+            a = E._ewma_step(55.0, 0.0, E.TAU_ATL)
+            undo = _patch_globals(_WEEK_KM_MAX=lim)
+            try:
+                w = E.generate_block(sh(), mon2, c, a, easy, today=mon2 + timedelta(days=1),
+                                     day_series={mon2.isoformat(): 0.0}, week_actuals=actuals, zones=zs, **A)[0][0]
+            finally:
+                undo()
+            ahead = [x for x in w["sessions"] if x["date"] >= (mon2 + timedelta(days=1)).isoformat()]
+            return w, round(E._week_km(ahead), 1)
+        f0, f0_ahead = strad(None, (1, 12.0))
+        f40, f40_ahead = strad(40.0, (1, 12.0))
+        g40, g40_ahead = strad(40.0, (2, 45.0))
+        got["f"] = {"ahead_free": f0_ahead, "ahead_40": f40_ahead, "axis": ax(f40)}
+        got["g"] = {"ahead_40": g40_ahead, "axis": ax(g40)}
+        if not (12.0 + f0_ahead > 40.0 + 1.0):
+            fails.append(f"(f) fixture: the week uncapped (12 + {f0_ahead}) is not over 40 km")
+        if 12.0 + f40_ahead > 40.0 + 0.05 or not (ax(f40) or {}).get("binds"):
+            fails.append(f"(f) 12 km run + {f40_ahead} ahead against a 40 km limit; axis {ax(f40)}")
+        if g40_ahead > 0.0 or (ax(g40) or {}).get("binds") or (ax(g40) or {}).get("laid", 0) <= 40.0:
+            fails.append(f"(g) 45 km already run: {g40_ahead} km laid ahead, axis {ax(g40)}")
+        # (j) — two tune-ups: Wednesday 5 km (laid: the earlier of two tune-ups) and Sunday 10 km
+        two = [dict(race, date=(mon2 + timedelta(days=2)).isoformat(), km=5.0), dict(race)]
+
+        def two_wk(lim):
+            undo = _patch_globals(_WEEK_KM_MAX=lim)
+            try:
+                return E.generate_block(sh(), mon2, 50.0, 55.0, easy, zones=zs, race=two, **A)[0][0]
+            finally:
+                undo()
+        j0, j25 = two_wk(None), two_wk(25.0)
+        got["j"] = {"none": km(j0), "25": km(j25), "races": [x["date"] for x in j25["sessions"] if x.get("race")]}
+        if not km(j0) > 26.0:
+            fails.append(f"(j) fixture: the week's training ({km(j0)} km) is not over 25")
+        if km(j25) > 25.05:
+            fails.append(f"(j) two races in the week: training {km(j25)} km over the 25 km limit")
+        # (k) — Thursday; 12 km easy Monday and a 10 km race Tuesday already run
+        mk = _sq.connect(":memory:"); mk.row_factory = _sq.Row
+        mk.executescript(S.SCHEMA)
+        tue2 = (mon2 + timedelta(days=1)).isoformat()
+        mk.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                   ("10k", "Tune 10k", tue2, "finish", "B", "done", S._now_iso()))
+        wed2 = (mon2 + timedelta(days=2)).isoformat()             # a second 10 km on Wednesday, not yet run:
+        mk.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                   ("10k", "Second 10k", wed2, "finish", "B", "upcoming", S._now_iso()))   # only a shakeout so far
+        for i, (d, dist) in enumerate(((mon2.isoformat(), 12.0), (tue2, 10.0), (tue2, 2.0), (wed2, 3.0)), 1):
+            mk.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,trimp,raw) "
+                       "VALUES(?,?,?,?,?,?,?,'{}')", (i, d, d + "T09:00", S.RUNNING_SPORT, dist, 3600, 60.0))
+        rk = E._week_race_km_run(mk, mon2, mon2 + timedelta(days=3))
+        rk_mon = E._week_race_km_run(mk, mon2, mon2 + timedelta(days=1))   # Tuesday morning, not run yet
+        rk_shake = E._week_race_km_run(mk, mon2, mon2 + timedelta(days=2), today_run=True)   # Wed, shakeout logged
+        mk.close()
+        if rk != 10.0 or rk_mon != 0.0 or rk_shake != 10.0:
+            fails.append(f"(k) race km run this week: {rk} (want 10.0), before it: {rk_mon} (want 0.0), "
+                         f"with a 3 km shakeout on the second race's morning: {rk_shake} (want 10.0)")
+        thu = mon2 + timedelta(days=3)
+
+        def strad_k(race_km):
+            c, a_ = 50.0, 55.0
+            for _ in range(3):
+                c, a_ = E._ewma_step(c, 0.0, E.TAU_CTL), E._ewma_step(a_, 0.0, E.TAU_ATL)
+            undo = _patch_globals(_WEEK_KM_MAX=30.0)
+            try:
+                w = E.generate_block(sh(), mon2, c, a_, easy, today=thu,
+                                     day_series={(mon2 + timedelta(days=i)).isoformat(): 0.0 for i in range(3)},
+                                     week_actuals=(2, 22.0), zones=zs, week_race_km=race_km, **A)[0][0]
+            finally:
+                undo()
+            return round(E._week_km([x for x in w["sessions"] if x["date"] >= thu.isoformat()]), 1)
+        k_no, k_yes = strad_k(None), strad_k(10.0)
+        got["k"] = {"ahead_race_counted": k_no, "ahead_race_left_out": k_yes}
+        if not (k_yes > k_no + 1.0 and 12.0 + k_yes <= 30.05):
+            fails.append(f"(k) the race already run: days ahead {k_yes} km with it left out, {k_no} with it counted")
+        # (l) — a check-in at ×0.7 over the first week of a held block
+        adj = {"applies_from": mon.isoformat(), "applies_until": (mon + timedelta(days=6)).isoformat(),
+               "volume_multiplier": 0.7}
+        undo = _patch_globals(_WEEK_KM_MAX=90.0)
+        try:
+            le = S.generate_block(S.base_shape(3, 90), mon, 140.0, 145.0, 420.0, zones=z, regime="assertive",
+                                  recent_longs=[32.0, 33.0, 34.0, 35.0], adjust=adj)[0][0]
+        finally:
+            undo()
+        got["l"] = {"km": km(le), "axis": ax(le)}
+        if not km(le) < 85.0 or (ax(le) or {}).get("binds") or le["limits"].get("binding") == "week_km":
+            fails.append(f"(l) an eased week reads as held by the limit: {km(le)} km, {ax(le)}")
+        # (m) — Wednesday, Monday and Tuesday's runs skipped, limit 40
+        c, a_ = 50.0, 55.0
+        for _ in range(2):
+            c, a_ = E._ewma_step(c, 0.0, E.TAU_CTL), E._ewma_step(a_, 0.0, E.TAU_ATL)
+        undo = _patch_globals(_WEEK_KM_MAX=40.0)
+        try:
+            mw = E.generate_block(sh(), mon2, c, a_, easy, today=mon2 + timedelta(days=2),
+                                  day_series={(mon2 + timedelta(days=i)).isoformat(): 0.0 for i in range(2)},
+                                  week_actuals=(0, 0.0), zones=zs, **A)[0][0]
+        finally:
+            undo()
+        got["m"] = ax(mw)
+        if not ax(mw) or ax(mw)["laid"] > 40.0 - 2.0 or ax(mw).get("binds"):
+            fails.append(f"(m) a part-run week with days missed: {ax(mw)}")
+        # (h)
+        for txt, want in (("95", 95.0), (" 95.5 ", 95.5), ("10", 10.0), ("300", 300.0), ("9", None),
+                          ("301", None), ("abc", None), ("", None), (None, None), ("nan", None)):
+            if E._parse_week_km_max(txt) != want:
+                fails.append(f"(h) parse {txt!r} → {E._parse_week_km_max(txt)} (want {want})")
+        for txt, ok in (("95", True), ("95.5", True), ("", True), ("10", True), ("300", True), ("9", False),
+                        ("301", False), ("abc", False), ("95.55", False), ("1e2", False), ("-5", False),
+                        ("٩٥", False)):
+            if S.validate_setting("week_km_max", txt)[0] != ok:
+                fails.append(f"(h) validate {txt!r} should be {'accepted' if ok else 'refused'}")
+        spec = S.SETTINGS_BY_KEY.get("week_km_max") or {}
+        if spec.get("env") != "SH_WEEK_KM_MAX":
+            fails.append(f"(h) the setting is not registered: {spec}")
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(S.SCHEMA)
+        S.set_meta(mem, "set:week_km_max", "95")
+        # the overrides also publish the config, day preferences, runs a week and prices: held to no-ops
+        # here, so an empty database never stands in for the battery's own settings, even for a moment
+        _noop = lambda *a, **k: None
+        undo = _patch_globals(_config_swap=_noop, set_day_preferences=_noop, set_max_runs=_noop,
+                              sync_trimp_prices=_noop)
+        try:
+            S.apply_settings_overrides(mem)
+            if E.week_km_max() != 95.0:
+                fails.append(f"(h) a saved 95 was not published: {E.week_km_max()}")
+            S.set_meta(mem, "set:week_km_max", "")
+            S.apply_settings_overrides(mem)
+            if E.week_km_max() is not None:
+                fails.append(f"(h) a cleared limit is still published: {E.week_km_max()}")
+        finally:
+            undo()
+            mem.close()
+        # (i)
+        bare = hi_block(90.0, S.base_shape(6, 90), _week_km_over=lambda *a, **k: False)
+        if not any(km(w) > 90.0 + 0.05 for w in bare):
+            fails.append("(i) tooth: with the km test stubbed off the block still keeps under 90 — (b) proves nothing")
+    finally:
+        E.set_week_km_max(None if prev is None else str(prev))
+    return _st("det", "week-km-limit",
+               "SH-72 — the athlete's weekly distance limit is a ceiling in every search and lay judge: inert "
+               "unset or above the weeks; holds assertive and caution weeks and names itself; a carved threshold "
+               "week held under it still says so; a race neither counts nor is cut; a part-run week counts km "
+               "already run and lays nothing past it; the setting parses, validates and publishes",
+               passed=not fails, expect="every limb holds and both teeth bite",
+               got={**got, "failures": fails or "none"})
 
 
 def _stc_eq_km():
@@ -27656,7 +27985,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_long_run_step(), lambda: _stc_long_run_identity(), lambda: _stc_eq_km(), lambda: _stc_eq_stable(),
                  lambda: _stc_clock_couple(), lambda: _stc_easy_ladder(),
                  lambda: _stc_day_preference(), lambda: _stc_long_run_day(),
-                 lambda: _stc_trimp_price(), lambda: _stc_trimp_fit(), lambda: _stc_week_trimp_bound(),
+                 lambda: _stc_trimp_price(), lambda: _stc_trimp_fit(), lambda: _stc_week_trimp_bound(), lambda: _stc_week_km_limit(),
                  lambda: _stc_regime_assertive(), lambda: _stc_regime_gate(), lambda: _stc_regime_compare(),
                  lambda: _stc_regime_plan(), lambda: _stc_soft_acwr_none(), lambda: _stc_tissue_limiter(), lambda: _stc_meso_rephase(),
                  lambda: _stc_straddle_streak(), lambda: _stc_straddle_caps(),
