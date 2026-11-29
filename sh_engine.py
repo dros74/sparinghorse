@@ -55,7 +55,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.99.0"
+ENGINE_VERSION = "0.99.1"
 
 
 def _zones_asof(db, date_iso=None):
@@ -3337,6 +3337,59 @@ def _race_in_week(race, week_start):
     return _in_week[0]
 
 
+def _tuneup_in_week(race, week_start, lived=False):
+    """SH-69 — the TUNE-UP `_place_race` lays in the week from `week_start` (`_race_in_week`'s pick when
+    it is a B/C race), or None: no race, or the week's race is an A-race, which keeps §RACE's order (laid
+    after the search). `lived` reads the week as its first day's lay did: a tune-up already run this week
+    is a candidate again when its `past` spec still carries its distance (`generate_plan` hands those in
+    for the current week), so a regeneration after the race sizes the week as the lay before it did."""
+    if lived:
+        _c = [race] if isinstance(race, dict) else [r for r in (race or []) if r]
+        race = [dict(r, past=False) if (r.get("past") and r.get("km")) else r for r in _c]
+    r = _race_in_week(race, week_start)
+    return r if (r and r.get("tune_up")) else None
+
+
+def _race_last_sampled(race, week_start):
+    """SH-69 — True when the week's tune-up falls on its last day, the day the last-day soft reading
+    (caution's, `_eow_soft` without the shape-neutral mean) samples."""
+    from datetime import timedelta
+    _ws = _date(week_start) if isinstance(week_start, str) else week_start
+    return bool(race) and str(race["date"])[:10] == (_ws + timedelta(days=6)).isoformat()
+
+
+def _reading_before(ctl, atl, start_iso, day_trimps, day_iso, actual_floor=None):
+    """SH-69 — (acwr, ctl, atl) at the end of the day before `day_iso`, rolled from `start_iso` over
+    `day_trimps` with `actual_floor` raising a day as `_project_week` does; None when no day before it
+    is rolled (the race is today)."""
+    from datetime import timedelta
+    end = _date(day_iso) - timedelta(days=1)
+    if end < _date(start_iso):
+        return None
+    loads = {d: v for d, v in (day_trimps or {}).items() if start_iso <= d <= end.isoformat()}
+    for d, v in (actual_floor or {}).items():
+        if start_iso <= d <= end.isoformat():
+            loads[d] = max(loads.get(d, 0.0), v or 0.0)
+    c, a, cur = ctl, atl, _date(start_iso)
+    while cur <= end:
+        t = loads.get(cur.isoformat(), 0.0)
+        c, a = _ewma_step(c, t, TAU_CTL), _ewma_step(a, t, TAU_ATL)
+        cur += timedelta(days=1)
+    return (round(a / c, 3) if c else None), c, a
+
+
+def _tuneup_kw(tu, charge, easy_pace_sec):
+    """SH-69 — the judge's tune-up arguments for a week that would lay `charge` without its race (the
+    site's own choice: the ceiling, a down week's trough, the shape's intent): the race, the floor the
+    race-in tests may not cut the training below, and the easy pace `_place_race` un-carves with. The
+    floor is BUILD_DOWN_FRAC of `charge`: a tune-up may take from its week's training at most what a
+    down week gives up, the deepest planned cut the engine makes. {} when the week holds no tune-up,
+    so every judge and search reads as before."""
+    if tu is None:
+        return {}
+    return {"race": tu, "race_floor": BUILD_DOWN_FRAC * charge, "race_pace": easy_pace_sec}
+
+
 def _place_race(sessions, day_trimps, race, week_start, easy_pace_sec=None, strides=0):
     """§RACE — put the RACE on race day, and charge what it actually costs.
 
@@ -3354,6 +3407,10 @@ def _place_race(sessions, day_trimps, race, week_start, easy_pace_sec=None, stri
     435 TRIMP into the budget search would drive the taper's easy running toward zero and hand back
     the same silent-shedding failure §REST2 and §H1b each cost a release. So the governor still bounds
     the TRAINING it controls, and the race is then laid on top of it and told the truth about.
+    SH-69 — a TUNE-UP's week is also judged with this function's lay in it (`_lay_breaches`' `race`):
+    the training around a B/C race gives way to its load, down to a floor (`_tuneup_kw`), so the week
+    stays under the ceilings every other week is held to. It is still laid here, last; an A-race's
+    week is unchanged.
 
     Whatever the lay had put on race day is REPLACED, never added to — one race day, one session.
     The week-span guard is not a formality: the race belongs to ONE week of a multi-week taper block,
@@ -4790,14 +4847,17 @@ def _eow_soft(eow, eow_flat, m_ctl, endctl, endatl, shape_neutral, soft_ctl_floo
 def _lay_breaches(ctl, atl, wk, start, sess, dt, cap, charge, roll_from=None, ramp_max=None,
                   soft_ctl_floor=None, prog_floor=None, shape_neutral=False, session_eq_cap=None,
                   week_eq_cap=None, long_km_cap=None, actual_floor=None, lived_trimps=None,
-                  hard_cap=ACWR_HARD, week_km_cap=None, week_km_skip=()):
+                  hard_cap=ACWR_HARD, week_km_cap=None, week_km_skip=(), race=None, race_floor=None,
+                  race_pace=None):
     """`_max_week_trimp`'s acceptance test on one laid week (`sess`, `dt`, charged `charge`): True
     when the lay breaks a ceiling the search bounds by. Shared, so a lay the search never made
     (SH-103: the straddle's copy of Monday's days ahead) is judged by the same rule, not by the
     re-laid distribution a search would have bounded instead. The §REST held bound stays in the
     search: it judges the search's charge, not a lay.
     SH-72 — `week_km_cap` (default None ⇒ byte-identical) is the athlete's weekly distance limit, or
-    what it has left for a part-run week's days ahead: a lay whose training km exceed it is refused."""
+    what it has left for a part-run week's days ahead: a lay whose training km exceed it is refused.
+    SH-69 — `race` (a tune-up, `_tuneup_kw`; default None ⇒ byte-identical) judges the lay a second
+    time with the race laid in it (`_place_race`), see the block at the end."""
     _sess = sess
     # §PRO20b — the search must charge today's ACTUAL load, or the allowance it hands back is
     # bounded against a week the athlete has already partly outrun. Floor-only ⇒ it can only tighten.
@@ -4873,8 +4933,52 @@ def _lay_breaches(ctl, atl, wk, start, sess, dt, cap, charge, roll_from=None, ra
     _couple_km = max(long_km_cap / BASE_LONG_FRAC, (wk.get("km") or 0.0)) if long_km_cap else None
     shape_bad = (bool(long_km_cap) and BASE_LONG_FRAC > 0
                  and sum((x.get("km") or 0.0) for x in _sess) > _couple_km + 1e-9)
-    return bool(soft_bad or bio_bad or shape_bad or (_peak_governs and peak and peak > hard_cap)
-                or too_fast or _week_km_over(_sess, week_km_cap, week_km_skip))
+    bad = bool(soft_bad or bio_bad or shape_bad or (_peak_governs and peak and peak > hard_cap)
+               or too_fast or _week_km_over(_sess, week_km_cap, week_km_skip))
+    # SH-69 — A TUNE-UP'S WEEK IS JUDGED WITH THE RACE IN IT. `_place_race` lays the race after the
+    # search, replacing its day's session, clearing the quality in its run-up and charging its real
+    # load; when the race costs more than what it displaces, the week the search passed was not the week
+    # published. On the seed fixture a 10k on a Friday the lay rested published a chronic gain of +9.4
+    # CTL against the +5.0 ceiling, and a half on a Tuesday +10.3 with its peak ACWR at 1.62. So a lay
+    # that passes is laid again with the race, and the tests that read the race's load judge that week
+    # too: the soft ratio, the in-week peak, the chronic ramp and the §3.1 week eq_km. The search then
+    # settles where the training around the race fits, and the published week is the week judged.
+    # An ADDITIONAL ceiling, the §PRO8 template: the race-free tests above still apply, so it can only
+    # lower an allowance. Three things keep the race from acting as a veto on the days the plan
+    # controls (§H1b, §RACE):
+    #   · the FLOOR (`race_floor`, `_tuneup_kw`): below it the race-in tests do not clip, as the soft
+    #     test cannot clip below §PRO10's progression floor. A week whose race does not fit even at the
+    #     floor is laid at the floor; its chronic, ratio and eq-km axes read the week with the race, so
+    #     the one it went past reads over.
+    #   · the race DAY does not vote on the peak: it is pinned the way `actual_floor` pins a day already
+    #     run (`peak_plannable_only`), so its own spike, which no training can remove, is not a test. Its
+    #     load still reaches every later day through the curve, and those days are held to the cap.
+    #   · the bout tests stay on the training: the race is the goal, not a step, so the per-session
+    #     eq_km step, the §PRO23 long-run coupling and SH-72's distance limit read the lay above.
+    # The §H1/§H2/§3.1 rescue triggers read the race-free lay (see `generate_block`).
+    if bad or race is None or (race_floor is not None and charge <= race_floor + 1e-9):
+        return bad
+    _rs, _rdt = _place_race(_sess, dt, race, start, easy_pace_sec=race_pace,
+                            strides=_displaced_strides(wk, _sess))
+    if _rs is _sess:                            # the race is not in this lay's week
+        return False
+    _rd = str(_race_in_week(race, start)["date"])[:10]
+    _pin = dict(actual_floor or {})
+    _pin[_rd] = max(_pin.get(_rd, 0.0) or 0.0, _rdt.get(_rd, 0.0))
+    r_ctl, r_atl, r_eow, r_peak, r_flat, r_m = _project_week(
+        ctl, atl, start, _rdt, roll_from=roll_from, actual_floor=_pin,
+        peak_plannable_only=True, lived_trimps=lived_trimps)
+    r_soft = _eow_soft(r_eow, r_flat, r_m, r_ctl, r_atl, shape_neutral, soft_ctl_floor)
+    # …and when the soft reading is the LAST-DAY sample (caution) and that day is the race, the sample is
+    # the race itself, which would veto its own week the way an unpinned peak would: the reading is
+    # taken on the last day before the race instead, the days the training around it controls.
+    if not (shape_neutral and r_flat is not None and r_m) and _race_last_sampled(race, start):
+        _b = _reading_before(ctl, atl, roll_from or str(start)[:10], _rdt, _rd, actual_floor)
+        r_soft = None if _b is None else _eow_soft(_b[0], None, None, _b[1], _b[2], False, soft_ctl_floor)
+    return bool((r_soft and r_soft > cap and (prog_floor is None or charge > prog_floor))
+                or (week_eq_cap and _week_eq_km(_rs) > week_eq_cap + 1e-9)
+                or (_peak_governs and r_peak and r_peak > hard_cap)
+                or (ramp_max is not None and r_ctl is not None and r_ctl > ctl + ramp_max + 1e-9))
 
 
 def _lay_peak_day(start, dt, projection):
@@ -5052,7 +5156,8 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
                     session_eq_cap=None, week_eq_cap=None, long_km_cap=None, actual_floor=None,
                     ladder=False, fixed_days=None, prev_tail=0,
                     free_from=None, long_km_aim=None, lived_trimps=None, cap_room=None,
-                    week_km_cap=None, week_km_skip=()):
+                    week_km_cap=None, week_km_skip=(), race=None, race_floor=None, race_pace=None,
+                    race_hi=None):
     """Binary-search the largest weekly TRIMP whose END-OF-WEEK projected ACWR stays ≤ cap AND whose
     in-week PEAK ACWR stays ≤ ACWR_HARD (§H1). Distributes WITH the week's quality (via `zones`) so
     the bound is on the real, intensity-distributed week. The peak/hard bound only bites at low CTL,
@@ -5084,81 +5189,96 @@ def _max_week_trimp(ctl, atl, wk, start, easy_pace_sec, cap, zones=None, roll_fr
     from charge legitimately and are governed elsewhere. Evaluated only where the gate is active —
     caution never reaches the spread (it has no `long_km_cap`), so its lays never gate ⇒ byte-identical.
     §WKMEAN — `lived_trimps` (default None ⇒ byte-identical) threads to `_project_week` so a straddling
-    week's shape-neutral reading spans the whole week rather than the days left to place."""
+    week's shape-neutral reading spans the whole week rather than the days left to place.
+    SH-69 — `race` (with `race_floor`/`race_pace`, `_tuneup_kw`) is a tune-up the week holds, and
+    `race_hi` the charge the week would lay without it: the search judges each charge with the race
+    laid in it too (`_lay_breaches`) and answers `race_hi` when that fits, else the largest charge in
+    [`race_floor`, `race_hi`] that does, else the floor. None ⇒ the search above, byte-identical."""
+    def _ok(mid):
+        # §PRO17 — the search must evaluate the SAME distribution the week will actually be laid
+        # with. It used to omit `long_km_cap`, so §PRO9's clip (and the redistribution of the freed
+        # budget onto more easy days) happened only AFTER the bound was chosen: the search bounded a
+        # week nobody ever ran. Latent while the long cap rarely bound; §PRO18's 0.30 doctrine share
+        # makes it bind often, and it surfaced as the eased ride_cap not holding (three weeks at
+        # flat 1.16 against a 1.15 cap). One distribution, evaluated once.
+        def _lay(t, **jr):
+            return _distribute_week(wk, _date(start), t, easy_pace_sec, zones,
+                                    days_override=days_override, av_blocked=av_blocked,
+                                    q_days=q_days, long_km_cap=long_km_cap,
+                                    ladder=ladder,         # §PRO24 — §PRO17's rule: search the week
+                                    #                      that will actually be laid, ladder and all
+                                    free_from=free_from,      # §STRAD3 — …and only the days it may
+                                    long_km_aim=long_km_aim,  # place, at the long-run size it aims for
+                                    fixed_days=fixed_days, prev_tail=prev_tail,   # §REST — and its
+                                    #                                                spacing gate too
+                                    cap_room=cap_room,     # SH-142 — and the ceiling's room
+                                    carve=False, **jr)   # §ROT — the week is sized without the threshold
+        #   run: the run is TRIMP-neutral, so every axis but eq_km reads the same either way, and the
+        #   final lay fits the run inside this week's eq ceiling (`carve_eq_cap`) or leaves the day
+        #   easy. Searching the carved lay instead made the run's eq step a cliff the search parked
+        #   under, and let its km saving buy the week more TRIMP under §PRO23's coupling.
+
+        def _judge(sess, day_trimps, t):
+            return _lay_breaches(ctl, atl, wk, start, sess, day_trimps, cap, t, roll_from=roll_from,
+                                 ramp_max=ramp_max, soft_ctl_floor=soft_ctl_floor, prog_floor=prog_floor,
+                                 shape_neutral=shape_neutral, session_eq_cap=session_eq_cap,
+                                 week_eq_cap=week_eq_cap, long_km_cap=long_km_cap,
+                                 actual_floor=actual_floor, lived_trimps=lived_trimps,
+                                 week_km_cap=week_km_cap, week_km_skip=week_km_skip,   # SH-72
+                                 race=race, race_floor=race_floor, race_pace=race_pace)   # SH-69
+        # SH-122 — a charge passes when either shape of a short rung passes (_jr_try), the rule the
+        # final lay (`_lay_within_ceiling`) keeps; the held test below reads the shape that passed.
+        _shapes = []
+        _passed, _tried = _jr_try(_lay, mid, _judge, jr=True, shapes=_shapes)
+        _bad = _passed is None
+        _sess, dt = _tried[0] if _bad else _passed
+        _kw = {} if _bad else _shapes[next(i for i, x in enumerate(_tried) if x is _passed)]
+        # §REST — the HELD bound (see the docstring): the search may only call a week absorbed when
+        # its lay STOPS absorbing charge. An absolute shed test (mid > held + tol) misfires twice:
+        # on the §JR-collapse/quality-floor decoupling (the pre-existing contract — det/regime-plan's
+        # fixture starved to ~4 km/week), AND on PROPORTIONAL sheds — a share-pinned week whose
+        # spread is blocked sheds a fraction of EVERY charge, so the equation mid = held + tol has
+        # its only solution near zero and the search starves the block again (golden/away-week:
+        # 4.5 km weeks re-seeding every trailing window). The marginal form asks the right question:
+        # would charging 10% less lay (nearly) the same week? Then this charge is fiction — the
+        # projection has frozen, no other test will ever bind, and the search would run to the
+            # §TP2 bound and
+        # call it intent. Evaluated only when the gate is active in the lay; caution never reaches
+        # it (no cap ⇒ no gate ⇒ no spread ⇒ byte-identical).
+        held_bad = False
+        if any(s.get("rest_gated") for s in _sess):
+            _s9, dt9 = _distribute_week(wk, _date(start), mid * 0.9, easy_pace_sec, zones,
+                                        days_override=days_override, av_blocked=av_blocked,
+                                        q_days=q_days, long_km_cap=long_km_cap,
+                                        ladder=ladder, fixed_days=fixed_days, prev_tail=prev_tail,
+                                        cap_room=cap_room, carve=False, **_kw)   # §ROT — as above
+            held_bad = sum(dt9.values()) >= sum(dt.values()) - 1.0
+            # SH-142 — a lay held to the athlete's ceiling on runs keeps absorbing a SLIVER of every
+            # extra charge: its easy days sit at the shape cap and only the quality sessions, sized as
+            # a fraction of the charge, still grow. So "nearly the same week" never holds and the search
+            # climbs to its bound (golden mid-base at 4 runs: 120 km called the intent of a 67 km week).
+            # A charge whose last 10 % lays less than half of itself is fiction too. The week's own
+            # intent is searched uncapped (`_intent_trimp`), so only the remainder's ceiling search of a
+            # straddle week reaches this. No cap ⇒ `cap_held` is never set ⇒ byte-identical.
+            if not held_bad and any(s.get("cap_held") for s in _sess):
+                held_bad = (sum(dt.values()) - sum(dt9.values())) < 0.5 * 0.1 * mid
+        return not (held_bad or _bad)
+
     def _bisect(lo, hi, n):
         for _ in range(n):
             mid = (lo + hi) / 2
-            # §PRO17 — the search must evaluate the SAME distribution the week will actually be laid
-            # with. It used to omit `long_km_cap`, so §PRO9's clip (and the redistribution of the freed
-            # budget onto more easy days) happened only AFTER the bound was chosen: the search bounded a
-            # week nobody ever ran. Latent while the long cap rarely bound; §PRO18's 0.30 doctrine share
-            # makes it bind often, and it surfaced as the eased ride_cap not holding (three weeks at
-            # flat 1.16 against a 1.15 cap). One distribution, evaluated once.
-            def _lay(t, **jr):
-                return _distribute_week(wk, _date(start), t, easy_pace_sec, zones,
-                                        days_override=days_override, av_blocked=av_blocked,
-                                        q_days=q_days, long_km_cap=long_km_cap,
-                                        ladder=ladder,         # §PRO24 — §PRO17's rule: search the week
-                                        #                      that will actually be laid, ladder and all
-                                        free_from=free_from,      # §STRAD3 — …and only the days it may
-                                        long_km_aim=long_km_aim,  # place, at the long-run size it aims for
-                                        fixed_days=fixed_days, prev_tail=prev_tail,   # §REST — and its
-                                        #                                                spacing gate too
-                                        cap_room=cap_room,     # SH-142 — and the ceiling's room
-                                        carve=False, **jr)   # §ROT — the week is sized without the threshold
-            #   run: the run is TRIMP-neutral, so every axis but eq_km reads the same either way, and the
-            #   final lay fits the run inside this week's eq ceiling (`carve_eq_cap`) or leaves the day
-            #   easy. Searching the carved lay instead made the run's eq step a cliff the search parked
-            #   under, and let its km saving buy the week more TRIMP under §PRO23's coupling.
-
-            def _judge(sess, day_trimps, t):
-                return _lay_breaches(ctl, atl, wk, start, sess, day_trimps, cap, t, roll_from=roll_from,
-                                     ramp_max=ramp_max, soft_ctl_floor=soft_ctl_floor, prog_floor=prog_floor,
-                                     shape_neutral=shape_neutral, session_eq_cap=session_eq_cap,
-                                     week_eq_cap=week_eq_cap, long_km_cap=long_km_cap,
-                                     actual_floor=actual_floor, lived_trimps=lived_trimps,
-                                     week_km_cap=week_km_cap, week_km_skip=week_km_skip)   # SH-72
-            # SH-122 — a charge passes when either shape of a short rung passes (_jr_try), the rule the
-            # final lay (`_lay_within_ceiling`) keeps; the held test below reads the shape that passed.
-            _shapes = []
-            _passed, _tried = _jr_try(_lay, mid, _judge, jr=True, shapes=_shapes)
-            _bad = _passed is None
-            _sess, dt = _tried[0] if _bad else _passed
-            _kw = {} if _bad else _shapes[next(i for i, x in enumerate(_tried) if x is _passed)]
-            # §REST — the HELD bound (see the docstring): the search may only call a week absorbed when
-            # its lay STOPS absorbing charge. An absolute shed test (mid > held + tol) misfires twice:
-            # on the §JR-collapse/quality-floor decoupling (the pre-existing contract — det/regime-plan's
-            # fixture starved to ~4 km/week), AND on PROPORTIONAL sheds — a share-pinned week whose
-            # spread is blocked sheds a fraction of EVERY charge, so the equation mid = held + tol has
-            # its only solution near zero and the search starves the block again (golden/away-week:
-            # 4.5 km weeks re-seeding every trailing window). The marginal form asks the right question:
-            # would charging 10% less lay (nearly) the same week? Then this charge is fiction — the
-            # projection has frozen, no other test will ever bind, and the search would run to the
-                # §TP2 bound and
-            # call it intent. Evaluated only when the gate is active in the lay; caution never reaches
-            # it (no cap ⇒ no gate ⇒ no spread ⇒ byte-identical).
-            held_bad = False
-            if any(s.get("rest_gated") for s in _sess):
-                _s9, dt9 = _distribute_week(wk, _date(start), mid * 0.9, easy_pace_sec, zones,
-                                            days_override=days_override, av_blocked=av_blocked,
-                                            q_days=q_days, long_km_cap=long_km_cap,
-                                            ladder=ladder, fixed_days=fixed_days, prev_tail=prev_tail,
-                                            cap_room=cap_room, carve=False, **_kw)   # §ROT — as above
-                held_bad = sum(dt9.values()) >= sum(dt.values()) - 1.0
-                # SH-142 — a lay held to the athlete's ceiling on runs keeps absorbing a SLIVER of every
-                # extra charge: its easy days sit at the shape cap and only the quality sessions, sized as
-                # a fraction of the charge, still grow. So "nearly the same week" never holds and the search
-                # climbs to its bound (golden mid-base at 4 runs: 120 km called the intent of a 67 km week).
-                # A charge whose last 10 % lays less than half of itself is fiction too. The week's own
-                # intent is searched uncapped (`_intent_trimp`), so only the remainder's ceiling search of a
-                # straddle week reaches this. No cap ⇒ `cap_held` is never set ⇒ byte-identical.
-                if not held_bad and any(s.get("cap_held") for s in _sess):
-                    held_bad = (sum(dt.values()) - sum(dt9.values())) < 0.5 * 0.1 * mid
-            if held_bad or _bad:
-                hi = mid
-            else:
+            if _ok(mid):
                 lo = mid
+            else:
+                hi = mid
         return lo
+
+    # SH-69 — a tune-up's week: the race-free answer stands when the week fits with the race in it;
+    # otherwise the training gives way, no further than the floor (`_tuneup_kw`)
+    if race is not None and race_hi is not None:
+        if _ok(race_hi):
+            return race_hi
+        return _bisect(min(race_floor or 0.0, race_hi), race_hi, 34)
 
     # SH-72 — THE RANGE WIDENS ONLY WHERE A LIMIT IS WAITING ABOVE IT. The first search is the old one,
     # on [0, WEEK_TRIMP_SEARCH_MAX], bit for bit. Only a week that pinned at its top searches again on a
@@ -6682,6 +6802,11 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             _trailing_seq = [x for x in (seed_seq + blk_seq)[-BIO_EQ_WINDOW:] if x]
             _session_eq_cap = (SESSION_EQ_STEP * max(_trailing_seq)) if (assertive and _trailing_seq) else None
             wk_intent_trimp, wk_intent_km = intent_trimp, (wk.get("km") or 0)
+            # SH-69 — Monday's tune-up, as Monday's full-week path laid the week around it: a race still
+            # ahead, or one already run this week (`lived`), so the days ahead keep Monday's sizes after it
+            _tu_mon = _tuneup_in_week(race, wk_start_d, lived=True)
+            if _tu_mon is not None and _km_cap is not None:   # …and SH-72's limit leaves its day out, as then
+                _km_skip = _km_skip | frozenset([str(_tu_mon["date"])[:10]])
             if assertive and not _is_taper(wk):
                 _sd, _sp = (_is_down(wk) or forced_deload), _week_phase(wk) == "peak"   # §P1, §PULL
                 _prog = ((1 + PROG_RAMP) * last_nondown
@@ -6701,17 +6826,18 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 # regeneration laid three, four apart. Which DAY the plan is regenerated on had
                 # re-phased the deload road, which is the exact invariant the fold below claims.
                 # §PRO17's rule, restated: search the week that will actually be LAID, caps and all.
+                _fgov_kw = dict(ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
+                                days_override=av_days, av_blocked=av_off,
+                                prog_floor=_prog, shape_neutral=assertive,
+                                session_eq_cap=_session_eq_cap,   # §STRAD — §3.1/§PRO17
+                                week_eq_cap=_bio_cap,             # §STRAD — §3.1
+                                long_km_cap=long_km_cap,          # §STRAD — §PRO9
+                                actual_floor=None, ladder=True,   # §PRO24 — §WKMEAN2: the
+                                #        plan as Monday computes it, no lived-day floor
+                                prev_tail=prev_tail,   # §REST
+                                week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72 — Monday's whole week
                 _full_allowed = _intent_trimp(ws_ctl, ws_atl, wk, wk_start, easy_pace_sec, eff_cap, zones, site="strad",
-                                                ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
-                                                days_override=av_days, av_blocked=av_off,
-                                                prog_floor=_prog, shape_neutral=assertive,
-                                                session_eq_cap=_session_eq_cap,   # §STRAD — §3.1/§PRO17
-                                                week_eq_cap=_bio_cap,             # §STRAD — §3.1
-                                                long_km_cap=long_km_cap,          # §STRAD — §PRO9
-                                                actual_floor=None, ladder=True,   # §PRO24 — §WKMEAN2: the
-                                                #        plan as Monday computes it, no lived-day floor
-                                                prev_tail=prev_tail,   # §REST
-                                                week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72 — Monday's whole week
+                                                **_fgov_kw)
                 # a down week with no anchor yet aims at the shape's reduced intent, as Monday does
                 _target = ((BUILD_DOWN_FRAC * last_nondown) if (_sd and last_nondown)
                            else (intent_trimp if _sd else _full_allowed))
@@ -6724,14 +6850,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 # on a week the ceiling cuts the days ahead were laid heavier than Monday laid them
                 # (and the §H1/§H2 rescue below had to stay off on them). Same search as Monday's,
                 # from the week-start state with no lived-day floor (§WKMEAN2); caution passes no caps.
+                _fgov_kw = dict(ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
+                                days_override=av_days, av_blocked=av_off,
+                                prog_floor=None, shape_neutral=assertive,
+                                session_eq_cap=_session_eq_cap, week_eq_cap=_bio_cap,
+                                long_km_cap=long_km_cap,
+                                actual_floor=None, ladder=assertive,
+                                prev_tail=prev_tail, week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
                 _full_allowed = _intent_trimp(ws_ctl, ws_atl, wk, wk_start, easy_pace_sec, eff_cap, zones, site="strad",
-                                                ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
-                                                days_override=av_days, av_blocked=av_off,
-                                                prog_floor=None, shape_neutral=assertive,
-                                                session_eq_cap=_session_eq_cap, week_eq_cap=_bio_cap,
-                                                long_km_cap=long_km_cap,
-                                                actual_floor=None, ladder=assertive,
-                                                prev_tail=prev_tail, week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                                                **_fgov_kw)
                 _full_trimp = min(intent_trimp, _full_allowed)
                 if assertive:
                     # the taper publishes and charges what Monday laid (§PRO25's `chosen`); caution keeps
@@ -6744,6 +6871,16 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             if _sc != _full_trimp:
                 _full_trimp = _sc
                 if assertive:
+                    wk_intent_trimp = _full_trimp
+                    wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
+            _tu_mon_kw = _tuneup_kw(_tu_mon, _full_trimp, easy_pace_sec)   # SH-69 — Monday's tune-up search
+            _tu_took = 0.0                     # SH-69 — the training the race took (the trough anchor's)
+            if _tu_mon_kw:
+                _tu_hi = _full_trimp
+                _full_trimp = _intent_trimp(ws_ctl, ws_atl, wk, wk_start, easy_pace_sec, eff_cap, zones,
+                                            site="strad_tu", race_hi=_full_trimp, **_tu_mon_kw, **_fgov_kw)
+                _tu_took = _tu_hi - _full_trimp
+                if assertive:                  # the intent follows Monday's charge, as `chosen` there
                     wk_intent_trimp = _full_trimp
                     wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
             _full_lay = lambda t, **kw: _distribute_week(
@@ -6761,7 +6898,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                               prog_floor=(_prog if assertive and not _is_taper(wk) else None),
                               shape_neutral=assertive, session_eq_cap=_session_eq_cap,
                               week_eq_cap=_bio_cap, long_km_cap=long_km_cap, actual_floor=None,
-                              week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                              week_km_cap=_km_cap, week_km_skip=_km_skip,   # SH-72
+                              **_tu_mon_kw)   # SH-69 — Monday's lay is judged with its tune-up, as Monday's was
             full_breaches = lambda sess, day_trimps, t: _lay_breaches(
                 sess=sess, dt=day_trimps, charge=t, **full_judge)
             if av_frac < 1.0:
@@ -6774,6 +6912,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 wk_intent_trimp *= _keep
                 wk_intent_km = wk_intent_trimp / TRIMP_PER_KM
                 _full_trimp *= _keep
+                _tu_took *= _keep                # SH-69
             # §PRO15 — the long run's aim for THIS week: the distance the full-week path below would
             # lay at this intent. The remainder is governed as a share of what is LEFT, so without an
             # aim an over-run early week demotes its long run proportionally — and because the §PRO9
@@ -6854,15 +6993,23 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                                      bool(_r_bio_over or _sb[2]))
                 if _r_breach or _r_eroded or _r_bio_over:
                     _r_pre = sum(_fdt.values())
+                    _rgov_kw = dict(ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
+                                    shape_neutral=assertive,
+                                    session_eq_cap=_session_eq_cap, week_eq_cap=_bio_cap,
+                                    long_km_cap=long_km_cap,
+                                    days_override=av_days, av_blocked=av_off,
+                                    actual_floor=None, ladder=assertive, prev_tail=prev_tail,
+                                    week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
                     _r_allowed = _intent_trimp(ws_ctl, ws_atl, wk, wk_start, easy_pace_sec, eff_cap, zones=None, site="strad_rescue",
-                                                 ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
-                                                 shape_neutral=assertive,
-                                                 session_eq_cap=_session_eq_cap, week_eq_cap=_bio_cap,
-                                                 long_km_cap=long_km_cap,
-                                                 days_override=av_days, av_blocked=av_off,
-                                                 actual_floor=None, ladder=assertive, prev_tail=prev_tail,
-                                                 week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                                                 **_rgov_kw)
                     _r_chosen = _r_allowed if (assertive and not is_down) else min(intent_trimp, _r_allowed)
+                    _tu_mon_kw = _tuneup_kw(_tu_mon, _r_chosen, easy_pace_sec)   # SH-69 — as Monday's re-govern
+                    _tu_took = 0.0
+                    if _tu_mon_kw:
+                        _tu_hi = _r_chosen
+                        _r_chosen = _intent_trimp(ws_ctl, ws_atl, wk, wk_start, easy_pace_sec, eff_cap, zones=None,
+                                                  site="strad_rescue_tu", race_hi=_r_chosen, **_tu_mon_kw, **_rgov_kw)
+                        _tu_took = _tu_hi - _r_chosen
                     _r_lay = lambda t, **kw: _distribute_week(wk, wk_start_d, t, easy_pace_sec, None, **{
                         "days_override": av_days, "av_blocked": av_off,
                         "long_km_cap": long_km_cap,
@@ -6871,12 +7018,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                         ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
                                         shape_neutral=assertive, session_eq_cap=_session_eq_cap,
                                         week_eq_cap=_bio_cap, long_km_cap=long_km_cap, actual_floor=None,
-                                        week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                                        week_km_cap=_km_cap, week_km_skip=_km_skip,   # SH-72
+                                        **_tu_mon_kw)   # SH-69
                     _r_breaches = lambda sess, day_trimps, t: _lay_breaches(
                         sess=sess, dt=day_trimps, charge=t, **rescue_judge)
                     if av_frac < 1.0:
-                        _r_chosen *= _av_keep(_r_lay, _r_chosen, av_days, av_frac,   # SH-122 — as Monday's
-                                              _r_breaches)
+                        _avk = _av_keep(_r_lay, _r_chosen, av_days, av_frac,   # SH-122 — as Monday's
+                                        _r_breaches)
+                        _r_chosen *= _avk
+                        _tu_took *= _avk                                       # SH-69
                     if _r_eroded or _r_bio_over or forced_deload or _is_taper(wk):   # SH-105
                         _r_chosen = min(_r_chosen, _r_pre)
                     full, _full_dt, _r_chosen, _r_stepped, _r_moves = _lay_within_ceiling(
@@ -6909,10 +7059,14 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             _shadow_note_sizes(wk_start, full, race)   # SH-142 — the shadow pass: Monday's lay sizes the week
             # SH-125 — the CTL gain of Monday's own lay (its final form, after the rescue above): the
             # chronic axis reads it to tell a week the ceiling held from one that ran over through load done.
+            # SH-69 — a tune-up's week reads the gain with its race laid in, as its search judged it
             _mon_gain = None
             if ramp is not None and full:
                 _fm = _apply_adjustment([dict(x) for x in full], dict(_full_dt), adjust)
-                _mon_gain = _project_week(ws_ctl, ws_atl, wk_start, _fm["dt"], actual_floor=None)[0] - ws_ctl
+                _fm_dt = (_place_race(_fm["sessions"], _fm["dt"], _tu_mon, wk_start_d, easy_pace_sec=easy_pace_sec,
+                                      strides=_displaced_strides(wk, _fm["sessions"]))[1]
+                          if _tu_mon is not None else _fm["dt"])
+                _mon_gain = _project_week(ws_ctl, ws_atl, wk_start, _fm_dt, actual_floor=None)[0] - ws_ctl
             # §LRH (0.60.5) — THE LONG RUN'S RUNG IS THE DISTANCE THE FULL WEEK JUST LAID FOR IT. §PRO15
             # defined the aim as "the distance the full-week path would lay at this intent" and then
             # approximated it with the skeleton's share × intent, which sits under the ladder whenever
@@ -7096,7 +7250,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 # SH-72 — the weekly distance limit the same way: the days ahead get what the km already
                 # run this week have left of it (floored a hair above zero, as above: "nothing left").
                 _rem_km_cap = max(_km_cap - _km_done_wk, 1e-3) if _km_cap is not None else None
-                allowed = _max_week_trimp(ctl, atl, wk, wk_start, easy_pace_sec, ACWR_SOFT,
+                _rem_search = lambda **_k: _max_week_trimp(ctl, atl, wk, wk_start, easy_pace_sec, ACWR_SOFT,
                                           zones=use_zones, roll_from=today.isoformat(), days_override=rem,
                                           soft_ctl_floor=soft_ctl_floor, av_blocked=av_off,
                                           q_days=q_ahead, shape_neutral=assertive,
@@ -7118,7 +7272,19 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                           fixed_days=elapsed_offs, prev_tail=prev_tail,   # §REST
                                           lived_trimps=lived,   # §WKMEAN — the mean spans the whole week
                                           cap_room=_cap_room,   # SH-142
-                                          week_km_cap=_rem_km_cap, week_km_skip=_km_skip)   # SH-72 — the limit less km run
+                                          week_km_cap=_rem_km_cap, week_km_skip=_km_skip,   # SH-72 — the limit less km run
+                                          **_k)
+                allowed = _rem_search()
+                # SH-69 — a tune-up still ahead is laid on the days left (`_place_race` below), so the days
+                # ahead are searched again with it in them, down to the floor, as Monday's search was. This
+                # search is the remainder's ceiling, not its charge, so its floor is read off the ceiling
+                _tu_rem = _tuneup_in_week([r for r in ([race] if isinstance(race, dict) else (race or [])) if r
+                                           and (_date(r["date"]) > today
+                                                or (_date(r["date"]) == today and not _today_run))],
+                                          wk_start_d)
+                _tu_rem_kw = _tuneup_kw(_tu_rem, allowed, easy_pace_sec)
+                if _tu_rem_kw:
+                    allowed = _rem_search(race_hi=allowed, **_tu_rem_kw)
                 # §AV (SH-74) — the denominator is the week's LAID run days (== the template's run
                 # count without a shed, so byte-identical): `wk_intent_trimp` already carries the shed
                 # prorate, so the template's count would discount the shed days a second time.
@@ -7215,7 +7381,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                                  soft_ctl_floor=soft_ctl_floor, shape_neutral=assertive,
                                                  session_eq_cap=_session_eq_cap, week_eq_cap=_rem_eq_cap,
                                                  long_km_cap=long_km_cap, actual_floor=act_floor,
-                                                 lived_trimps=lived, week_km_cap=_rem_km_cap, week_km_skip=_km_skip)   # SH-72
+                                                 lived_trimps=lived, week_km_cap=_rem_km_cap, week_km_skip=_km_skip,   # SH-72
+                                                 **_tu_rem_kw)   # SH-69 — the copy, with the race it will hold
                     # SH-72 — and the limit reads the copy as it may yet be laid: the §ROT un-carve below
                     # (§H2 on elapsed + remainder) turns its threshold run back into the longer easy run of
                     # the same TRIMP, which a copy judged carved would carry past what the week has left
@@ -7277,7 +7444,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                         shape_neutral=assertive, session_eq_cap=_session_eq_cap,
                         week_eq_cap=_rem_eq_cap, long_km_cap=long_km_cap,
                         actual_floor=act_floor, lived_trimps=lived,
-                        week_km_cap=_rem_km_cap, week_km_skip=_km_skip)   # SH-72
+                        week_km_cap=_rem_km_cap, week_km_skip=_km_skip,   # SH-72
+                        **_tu_rem_kw)   # SH-69
                     rem_s, dt, chosen, _rem_stepped, _rem_moves = _lay_within_ceiling(
                         _remainder_lay, chosen,
                         lambda sess, day_trimps, t: _lay_breaches(
@@ -7337,8 +7505,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             #                                             search decided before the race existed, so
             #                                             `acwr.laid` keeps this pair (the full-week
             #                                             path's `proj_acwr_soft` rule)
-            _gov_trimp_total = round(sum(s.get("trimp", 0.0) for s in elapsed + rem_s), 1)   # §RACE/SH-73 —
+            _race_lived = {s["date"] for s in elapsed if s.get("race")}
+            _gov_trimp_total = round(sum(s.get("trimp", 0.0) for s in elapsed + rem_s       # §RACE/SH-73 —
+                                         if not s.get("race"))
+                                     + sum(float(_full_dt.get(_d, 0.0) or 0.0) for _d in _race_lived), 1)
             #                                             the pre-race total the §PRO6 fold reads below
+            #                                             (SH-69 — a race already run sits in `elapsed` as
+            #                                             pinned history; it is not training either, and its
+            #                                             day counts what Monday's race-free lay put there,
+            #                                             as Monday's anchor and the days before the race do)
             # §RACE (SH-73) — the straddle path never laid the race: it `continue`s below, past the
             # full-week §RACE block, so from the Tuesday of race week a regeneration showed race day
             # as a training run (a Sunday `long` where Monday's plan had the `race`), tune-ups
@@ -7371,6 +7546,18 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     # `long_held` is gone, so race week must not publish `long_held` with km: None
                     # or the "the long run keeps its rung" bar note.
                     long_held = long_held and any(s.get("long_held") for s in rem_s)
+            _fold_eow, _laid_read = _gov_eow, (_gov_flat if _gov_flat is not None else _gov_eow)
+            if _tu_mon is not None:
+                # SH-69 — a tune-up's week was searched with its race in it (Monday's search and the
+                # remainder's), as on the full-week path: SH-125's ran-over test reads the race-in week,
+                # the §PRO6 fold and `acwr.laid` the larger of the two readings. A race already run is in
+                # the seed, so the projection above is already the race-in one.
+                _r_read = eow_flat if eow_flat is not None else eow
+                _gov_ctl = ctl
+                if eow is not None and (_fold_eow is None or eow > _fold_eow):
+                    _fold_eow = eow
+                if _r_read is not None and (_laid_read is None or _r_read > _laid_read):
+                    _laid_read = _r_read
             sessions = sorted(elapsed + rem_s, key=lambda s: s["date"])
             # §REST — hand the NEXT week this week's true tail: elapsed pinned days + the governed
             # remainder, exactly as laid. The seam gate measures against what the athlete was told
@@ -7423,7 +7610,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 # "binds" on the one week the remainder search actually governs. It binds when the
                 # search answered less than the remainder asked for. SH-103 — and on caution when
                 # Monday's own lay was clipped (`clipped` there), which the copy of its days inherits.
-                acwr_laid=(_gov_flat if _gov_flat is not None else _gov_eow),
+                acwr_laid=_laid_read,   # SH-69 — `_gov_flat`/`_gov_eow`, or the race-in reading when larger
                 clipped=(_rem_clipped or _rem_stepped or _full_stepped or _full_moves or _rem_moves or ((not assertive) and _mon_chosen < intent_trimp - 1)),   # §RACE/SH-73 — the pre-race reading the search decided on
                 long_cap=long_km_cap, long_laid=_week_long_km([s for s in sessions if not s.get("race")]), race_week=any(bool(s.get("race")) for s in sessions), long_bound=bool(long_km_cap and any(s.get("long_step_capped") for s in sessions)),
                 eq_week_cap=_bio_cap, eq_week_laid=_week_eq_km(sessions), eq_week_bound=_r_bio_over,   # SH-75
@@ -7560,10 +7747,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     # §RACE/SH-73 — the fold reads what the full-week path's lay-time fold reads:
                     # the PRE-race numbers (its fold runs before its `_place_race`). Tuesday must
                     # decide what Monday decided. Non-race weeks: `_gov_eow is eow` and
-                    # `_gov_trimp_total == pweek["trimp_total"]`, so nothing changes.
-                    consec_hard = consec_hard + 1 if (_gov_eow and _gov_eow >= NEAR_CEILING_ACWR) else 0
+                    # `_gov_trimp_total == pweek["trimp_total"]`, so nothing changes. SH-69 — on a
+                    # tune-up's week both paths fold the larger of the race-free and race-in eow
+                    # (above), and anchor the trough on the training the week was built with, which the
+                    # week carries for the frozen fold (`trough_trimp`).
+                    consec_hard = consec_hard + 1 if (_fold_eow and _fold_eow >= NEAR_CEILING_ACWR) else 0
                     if _gov_trimp_total:
-                        last_nondown = _gov_trimp_total
+                        last_nondown = _gov_trimp_total + _tu_took   # SH-69 — as the full-week path
+                        if _tu_mon is not None:
+                            pweek["trough_trimp"] = round(last_nondown, 1)   # SH-69 — for the frozen fold
             weeks.append(pweek)
             blk_longs.append(max(week_actual_long or 0.0, _week_long_km(rem_s)))
             blk_eqs.append(round((week_actual_eq or 0.0) + _week_eq_km(rem_s), 2))
@@ -7594,13 +7786,14 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                 if (assertive and last_nondown and eff_cap >= ACWR_SOFT - 1e-9
                     and not is_down and not is_taper
                     and not is_peak and not forced_deload) else None)
-        allowed = _intent_trimp(ctl, atl, wk, wk_start, easy_pace_sec, eff_cap, zones, ramp_max=ramp,   # SH-142
-                                  soft_ctl_floor=soft_ctl_floor, days_override=av_days, av_blocked=av_off,
-                                  prog_floor=prog, shape_neutral=assertive,
-                                  session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
-                                  long_km_cap=long_km_cap, actual_floor=act_floor,
-                                  ladder=assertive, prev_tail=prev_tail,   # §PRO24/§REST
-                                  week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72 — the athlete's weekly distance
+        _gov_kw = dict(ramp_max=ramp,   # SH-69 — the search's arguments, shared with its tune-up pass
+                       soft_ctl_floor=soft_ctl_floor, days_override=av_days, av_blocked=av_off,
+                       prog_floor=prog, shape_neutral=assertive,
+                       session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
+                       long_km_cap=long_km_cap, actual_floor=act_floor,
+                       ladder=assertive, prev_tail=prev_tail,   # §PRO24/§REST
+                       week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72 — the athlete's weekly distance
+        allowed = _intent_trimp(ctl, atl, wk, wk_start, easy_pace_sec, eff_cap, zones, **_gov_kw)   # SH-142
         if assertive and not is_taper:
             # ride the layered ceiling on building weeks; hold a proportional recovery trough on down
             # weeks (BUILD_DOWN_FRAC of the last realised non-down load), always governor-capped. The
@@ -7617,6 +7810,18 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         else:
             chosen = min(intent_trimp, allowed)        # caution (or assertive taper) — designed shape
         chosen = _shadow_charge(wk, wk_start, chosen)  # SH-142 — a capped week takes the uncapped road's
+        # SH-69 — a week that holds a tune-up is searched again with the race laid in it (`_lay_breaches`),
+        # from the charge it would lay without the race down to the floor; the lay's judges below carry
+        # the same race, so the final lay answers to the same test
+        _tu = _tuneup_in_week(race, wk_start_d)
+        _tu_kw = _tuneup_kw(_tu, chosen, easy_pace_sec)
+        _tu_took = 0.0                   # SH-69 — the training the race took, which the trough anchor keeps
+        _trough = None
+        if _tu_kw:
+            _tu_hi = chosen
+            chosen = _intent_trimp(ctl, atl, wk, wk_start, easy_pace_sec, eff_cap, zones, site="week_tu",
+                                   race_hi=chosen, **_tu_kw, **_gov_kw)
+            _tu_took = _tu_hi - chosen
         # §PRO6/E — a forced deload is a genuine recovery week: strip quality (pure easy), so a
         # tissue-protection deload never prescribes the highest-stress interval session.
         wk_zones = None if forced_deload else zones
@@ -7638,15 +7843,18 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         lay_judge = dict(ctl=ctl, atl=atl, wk=wk, start=wk_start, cap=eff_cap,
                          ramp_max=ramp, soft_ctl_floor=soft_ctl_floor, prog_floor=prog,
                          shape_neutral=assertive, session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
-                         long_km_cap=long_km_cap, actual_floor=act_floor, week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                         long_km_cap=long_km_cap, actual_floor=act_floor, week_km_cap=_km_cap, week_km_skip=_km_skip,   # SH-72
+                         **_tu_kw)   # SH-69 — the final lay is judged with the race too, above the same floor
         week_judge = lambda sess, day_trimps, t: _lay_breaches(sess=sess, dt=day_trimps, charge=t, **lay_judge)
         if av_frac < 1.0:
             # §AV — shed days take their load with them: a travel week is LIGHTER, never the full budget
             # crammed into the surviving days. SH-122 — a week laid as its long run alone keeps the whole
             # charge when the week with no day away fits it too (_av_keep).
-            chosen *= _shadow_replay(("avkeep", wk_start),   # SH-142 — the road's share: the capped home
-                                     lambda: _av_keep(week_lay, chosen, av_days, av_frac, week_judge))
+            _avk = _shadow_replay(("avkeep", wk_start),   # SH-142 — the road's share: the capped home
+                                  lambda: _av_keep(week_lay, chosen, av_days, av_frac, week_judge))
             #                         lay sheds where the uncapped one breaches, and kept the whole charge
+            chosen *= _avk
+            _tu_took *= _avk                 # SH-69 — the away share holds on the race's take too
         sessions, dt, chosen, lay_stepped, lay_moves = _lay_within_ceiling(
             week_lay,
             chosen,
@@ -7722,17 +7930,29 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             # pre-§PRO8 fossil, unreachable while assertive required banked weeks (CTL was never low
             # there) — so a cold-start week that stripped quality was re-governed against RAW CTL≈1
             # and pinned at ~0 km. Caution passes every added kwarg as None/False ⇒ byte-identical.
+            _rgov_kw = dict(ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
+                            shape_neutral=assertive,
+                            session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
+                            long_km_cap=long_km_cap,
+                            days_override=av_days, av_blocked=av_off,
+                            actual_floor=act_floor, ladder=assertive,
+                            prev_tail=prev_tail,   # §REST
+                            week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
             allowed = _intent_trimp(ctl, atl, wk, wk_start, easy_pace_sec, eff_cap, zones=None, site="rescue",   # SH-142
-                                      ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
-                                      shape_neutral=assertive,
-                                      session_eq_cap=session_eq_cap, week_eq_cap=bio_cap,
-                                      long_km_cap=long_km_cap,
-                                      days_override=av_days, av_blocked=av_off,
-                                      actual_floor=act_floor, ladder=assertive,
-                                      prev_tail=prev_tail,   # §REST
-                                      week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                                    **_rgov_kw)
             # assertive still rides the (now pure-easy) ceiling; caution keeps min(intent, ceiling)
             chosen = allowed if (assertive and not is_down) else min(intent_trimp, allowed)
+            # SH-69 — the re-govern sizes the tune-up's week with the race in it too, as the search above
+            # did. The rescue's TRIGGERS read the race-free lay: the race's own spike and its threshold
+            # minutes would fire §H1/§H2 on every tune-up week and strip quality the race does not touch
+            # (its run-up is already cleared), the measured §RACE failure in a smaller form.
+            _tu_kw = _tuneup_kw(_tu, chosen, easy_pace_sec)
+            _tu_took = 0.0
+            if _tu_kw:
+                _tu_hi = chosen
+                chosen = _intent_trimp(ctl, atl, wk, wk_start, easy_pace_sec, eff_cap, zones=None,
+                                       site="rescue_tu", race_hi=chosen, **_tu_kw, **_rgov_kw)
+                _tu_took = _tu_hi - chosen
             rescue_lay = lambda t, **kw: _distribute_week(wk, _date(wk_start), t, easy_pace_sec, None, **{
                 "long_km_cap": long_km_cap,   # §PRO9 — keep the cap on re-govern
                 "days_override": av_days, "av_blocked": av_off,
@@ -7742,12 +7962,15 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                                 ramp_max=ramp, soft_ctl_floor=soft_ctl_floor,
                                 shape_neutral=assertive, session_eq_cap=session_eq_cap,
                                 week_eq_cap=bio_cap, long_km_cap=long_km_cap, actual_floor=act_floor,
-                                week_km_cap=_km_cap, week_km_skip=_km_skip)   # SH-72
+                                week_km_cap=_km_cap, week_km_skip=_km_skip,   # SH-72
+                                **_tu_kw)   # SH-69
             rescue_breaches = lambda sess, day_trimps, t: _lay_breaches(
                 sess=sess, dt=day_trimps, charge=t, **rescue_judge)
             if av_frac < 1.0:
-                chosen *= _av_keep(rescue_lay, chosen, av_days, av_frac,   # §AV — the shed prorate holds
-                                   rescue_breaches)                        # on the re-govern too
+                _avk = _av_keep(rescue_lay, chosen, av_days, av_frac,   # §AV — the shed prorate holds
+                                rescue_breaches)                        # on the re-govern too
+                chosen *= _avk
+                _tu_took *= _avk                                        # SH-69
             # SH-105 — nor on a taper or a forced deload: `chosen` above rides the ceiling there, and the
             # week's volume is reduced on purpose (a down week re-lays at the shape's own down intent).
             if eroded or bio_over or forced_deload or is_taper:
@@ -7773,10 +7996,13 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         if assertive:
             recovery_wk = is_down or forced_deload or is_taper
             if not recovery_wk:
-                last_nondown = sum(dt.values())   # anchor the next trough on realised load
-                consec_hard = consec_hard + 1 if (eow and eow >= NEAR_CEILING_ACWR) else 0
-            else:
-                consec_hard = 0                   # any recovery/taper week resets the §PRO6 streak
+                # anchor the next trough on realised load. SH-69 — on a tune-up's week, with the training the
+                # race took added back: the trough is sized off the week the plan built, or the down week after
+                # a tune-up the floor held would be cut a second time (by a fifth again on the seed fixture)
+                last_nondown = sum(dt.values()) + _tu_took
+                if _tu is not None:
+                    _trough = last_nondown       # SH-69 — published below for the frozen fold
+            #   the §PRO6 streak is folded below the race (SH-69): on a tune-up week it reads the race-in week
         # caution: "clipped" = governor reduced below the shape intent. Assertive: the ceiling IS the
         # target, so a week is never "clipped against intent" — the surfaces shouldn't cry fatigue.
         clipped = (not assertive) and chosen < intent_trimp - 1
@@ -7806,18 +8032,45 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         # cap?" still gets the number the cap was applied to. Publishing the post-race reading there
         # would make the one field whose job is to be checkable un-checkable on the one week that
         # matters. Same reasoning for `prog_ridden` below, which reads `atl_n`/`ctl_n`.
+        # SH-69 — a TUNE-UP's week is the case that rule implies: its search applied the cap to the week
+        # with the race laid in it as well as to the lay without it, so both fields read the larger of
+        # the two readings, the one that decided. Where that reading is the last-day sample and the
+        # race is on the last day, the race-in test sampled the day before it (`_lay_breaches`), so
+        # the fields keep the race-free reading. The §PRO6 fold takes the larger eow of the two as well:
+        # the training around the race was sized to make room for it, so its race-free reading can fall
+        # below NEAR_CEILING_ACWR on a week at the ceiling with the race, and the streak would reset as
+        # if the week were a deload; and a weekend race that replaces the long run lowers the last-day
+        # ratio, and the streak would reset the same way (a race-in-only fold moved the forced deload
+        # in 12 of 291 seed-fixture placements). Where the race costs no more, the fold is the old one.
         _gov_eow, _gov_flat = eow, eow_flat      # §PRO23 — what the governor actually compared
+        _tu_read = None                          # SH-69 — (eow, flat, mean CTL, end CTL, end ATL) with the race
         _sess_r, _dt_r = _place_race(sessions, dt, race, wk_start, easy_pace_sec=easy_pace_sec,
                                      strides=_displaced_strides(wk, sessions))   # §ROT
         if _sess_r is not sessions:
             sessions, dt = _sess_r, _dt_r
-            ctl, atl, eow, peak, eow_flat, _ = _project_week(_race_seed[0], _race_seed[1],
-                                                             wk_start, dt, actual_floor=act_floor)
+            ctl, atl, eow, peak, eow_flat, _m_r = _project_week(_race_seed[0], _race_seed[1],
+                                                                wk_start, dt, actual_floor=act_floor)
+            if _tu is not None:
+                _tu_read = (eow, eow_flat, _m_r, ctl, atl)
+        if assertive:                            # §PRO6 — the near-ceiling streak (SH-69: folded here)
+            _fold = _gov_eow
+            if _tu_read and _tu_read[0] is not None and (_fold is None or _tu_read[0] > _fold):
+                _fold = _tu_read[0]
+            if not (is_down or forced_deload or is_taper):
+                consec_hard = consec_hard + 1 if (_fold and _fold >= NEAR_CEILING_ACWR) else 0
+            else:
+                consec_hard = 0                  # any recovery/taper week resets the §PRO6 streak
         # §PRO23 — computed ONCE so the published field can tell "the search never produced a
         # reading" (None) apart from "the search produced 0.0" (a real value). `or 0.0` used to
         # collapse both into 0.0, which is a number the search never decided.
         _soft = (None if _gov_flat is None and _gov_eow is None else
                  _eow_soft(_gov_eow, _gov_flat, m_ctl_n, ctl_n, atl_n, assertive, soft_ctl_floor))
+        _tu_last = bool(_tu_read and not (assertive and _tu_read[1] is not None and _tu_read[2])
+                        and _race_last_sampled(_tu, wk_start))   # SH-69 — the race is the last-day sample
+        if _tu_read and not _tu_last and (_tu_read[0] is not None or _tu_read[1] is not None):   # SH-69
+            _soft_r = _eow_soft(*_tu_read, assertive, soft_ctl_floor)
+            if _soft_r is not None and (_soft is None or _soft_r > _soft):
+                _soft = _soft_r
         _shadow_note_sizes(wk_start, sessions, race, adjust)   # SH-142 — the shadow pass records what it laid
         week = {**wk, "start": wk_start, "sessions": sessions,
                 # §PRO9 — honest count (the cap can add easy days to hold volume). §CARD — non-rest
@@ -7857,6 +8110,11 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         # once the week is lived, §CARD3's elapsed true-up rewrites `runs` to actuals and THIS field
         # keeps the bar the athlete was actually set (what §6e banking judges adherence against).
         week["intent_runs"] = week["runs"]
+        if _trough is not None:
+            # SH-69 — the trough anchor this lay used, which the frozen fold reads in place of
+            # `trimp_total` once the week is lived: that total holds the race and not the run it
+            # displaced, so the down week after a tune-up moved when the week froze. Tune-up weeks only.
+            week["trough_trimp"] = round(_trough, 1)
         # §REST — the spacing gate refused a day this week wanted (volume held back rather than a
         # streak chained): surfaced so the lighter week says so out loud. Read off the sessions THIS
         # generation laid, like §PRO9's cap flag.
@@ -7875,6 +8133,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         # recomputed the way the governor judged it (floored denominator when §PRO8 is active).
         if prog is not None and atl_n is not None and ctl_n:
             eow_soft_final = atl_n / max(ctl_n, soft_ctl_floor or 0.0)
+            if _tu_read and _tu_read[3] and not _tu_last:   # SH-69 — the race-in week too, the larger
+                eow_soft_final = max(eow_soft_final, _tu_read[4] / max(_tu_read[3], soft_ctl_floor or 0.0))
             if eow_soft_final > eff_cap + 1e-6:
                 week["prog_ridden"] = True
         if forced_deload:                          # §PRO6 — tell the truth: a tissue-protection deload
@@ -9318,8 +9578,9 @@ def _split_freeze(shape, phase_start, gen_seed, easy_pace_sec, adjust, zones, pr
         else:
             a = w.get("proj_acwr")
             consec_hard = consec_hard + 1 if (a and a >= NEAR_CEILING_ACWR) else 0
-            if w.get("trimp_total"):
-                last_nondown = w["trimp_total"]
+            # SH-69 — a tune-up's week carries the anchor its lay used (`trough_trimp`)
+            if w.get("trough_trimp") or w.get("trimp_total"):
+                last_nondown = w.get("trough_trimp") or w["trimp_total"]
     # §PRO9/§3.1 — carry the trailing long-run + eq_km windows across the frozen→generated seam. They thread
     # out of the last generate_block call; if this phase generates nothing (all frozen), they carry the seed.
     carried_longs = list(recent_longs or [])
@@ -9628,10 +9889,23 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
     # and the threshold run keeps the two days AFTER a race clear as well as its run-up: with a 10k on a
     # Wednesday, Thursday morning's regeneration no longer saw the race and carved the run the day after
     # it. Carried as `past` specs, which only the run's day rule reads (`_place_race` skips them).
+    # SH-69 — a B/C race of the last 6 days (the current week, wherever it starts) is carried as its full
+    # spec, still `past`: a regeneration after a tune-up reads the week as its lay before the race sized
+    # it (`_tuneup_in_week(lived=True)`), or the days after the race would be sized as if it had not been
+    # in the week. Every other reader skips a `past` spec or reads only its date, and a race 4–6 days back
+    # sits outside every day window they apply (two days after a race, TUNEUP_CLEAR_DAYS before one).
     from datetime import timedelta as _td      # (`timedelta` is bound later in this function)
-    _recent_races = [{"date": str(r["date"])[:10], "past": True} for r in db.execute(
-        "SELECT date FROM objectives WHERE status != 'removed' AND date < ? AND date >= ?",
-        (today.isoformat(), (today - _td(days=3)).isoformat())).fetchall()]
+    _recent_races = []
+    for r in db.execute(
+            "SELECT date, type, label, priority FROM objectives WHERE status != 'removed' AND date < ? "
+            "AND date >= ?", (today.isoformat(), (today - _td(days=6)).isoformat())).fetchall():
+        _rd = str(r["date"])[:10]
+        _rs = (_race_spec(_rd, r["type"], zones, r["label"] or "Tune-up", tune_up=True)
+               if (r["priority"] or "A") != "A" else None)
+        if _rs:
+            _recent_races.append({**_rs, "past": True})
+        elif _rd >= (today - _td(days=3)).isoformat():
+            _recent_races.append({"date": _rd, "past": True})
     anchor = chain[-1] if chain else None
 
     prior = db.execute("SELECT plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()

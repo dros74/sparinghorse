@@ -8717,6 +8717,7 @@ _PV_WITHHELD = {
     "readiness.session.rot",                         # §ROT — the same marker on today's session in /api/readiness
     "plan.<phase>.weeks[].race_type",        # §LRDIST — the race a week's long-run limit follows; internal, the
     #                                         limit's numbers are public in `limits.long_max`, the console never reads it
+    "plan.<phase>.weeks[].trough_trimp",     # SH-69 — the trough anchor a tune-up's week laid with; engine-internal
     "plan.<phase>.weeks[].av_dates",         # §AV — away days are an empty-house broadcast
     "plan.<phase>.weeks[].av_shed",
     "plan.<phase>.weeks[].sessions[].reflection",   # free text, the readiness-note posture

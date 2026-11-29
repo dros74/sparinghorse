@@ -11359,6 +11359,383 @@ def _stc_tuneup_session():
                     "clear_days": S.TUNEUP_CLEAR_DAYS})
 
 
+def _stc_tuneup_ceiling():
+    """SH-69 — A TUNE-UP'S WEEK IS HELD TO THE CEILINGS EVERY OTHER WEEK IS HELD TO. `_place_race` lays a
+    B/C race after the week's search, replacing its day's session and charging its real load, so a race
+    that cost more than the session it displaced took the week past the chronic ramp ceiling (the seed
+    fixture: a 10k on a Friday the lay rested, +9.4 CTL against +5.0; a half on a Tuesday, +10.3). The
+    search now judges each lay with the race in it as well, down to a floor (BUILD_DOWN_FRAC of the
+    charge the week would lay without the race). Limbs:
+
+    (a) the seed fixture's tune-up moved through the plan (a 10k on days 9 and 44, a half on days 9 and
+        13, the shipped 10k on day 48): the race is laid once at its full RACE_KM, the week keeps its
+        long run, and its chronic gain is within the ceiling, or the floor held the training and the
+        chronic axis reads it (`binds`, headroom below zero). The training is never cut below the floor,
+        by the search or by the final lay's steps (`_lay_within_ceiling`).
+    (b) the shipped placement fits as it stood: its tune-up search answers the race-free charge.
+    (c) LOCAL: no tune-up ⇒ no tune-up search runs; with one, the weeks before its week are the same
+        with SH-69's arguments stubbed out (`_tuneup_kw` → {}).
+    (d) CAUTION, low CTL: the peak test reads the race too, its own day excluded (§H1b): the week's other
+        days sit under ACWR_HARD or the floor held it, and the training is never below the floor.
+    (e) STRADDLE: a 10k on a Tuesday, the plan regenerated on every day of its week: the days ahead and
+        every later week read as Monday laid them, before the race and after it (its `past` spec
+        carries its distance), and Monday's week is within the ceiling. A date-only `past` spec sizes
+        the days after the race as if it had not been run in the week, and they differ.
+    (f) TOOTH: `_tuneup_kw` stubbed to {} ⇒ (a)'s 10k on day 44 runs over the ceiling again.
+    (g) THE TROUGH AFTER IT: the down week after the floor-held half on day 13 is sized off the week the
+        plan built (the training the race took is added back to `last_nondown`), so it lays as it does
+        with SH-69 stubbed out, not a fifth lighter again.
+    From the review (29 Nov):
+    (h) THE TROUGH ON EVERY DAY: a 10k on a Tuesday the lay ran, the down week next, the plan regenerated
+        on every day of the week with the lived days pinned from Monday's plan, then on the next Monday
+        with the week frozen: the down week reads the same on all eight. After the race a day of the week
+        counts Monday's race-free lay for the race day, and the frozen week carries the anchor its lay
+        used (`trough_trimp`), not `trimp_total`, which holds the race and not the run it displaced.
+    (i) SH-72 AFTER THE RACE: with a 40 km weekly limit (the fixture's training is 36.9 km, so Monday's
+        race-free lay holds the race day's run over it), the days ahead read the same on every day of the
+        week, the week's actuals and the race's km passed as the app passes them; a tune-up already run
+        keeps its day out of the limit (`_km_skip`) as it did before it ran.
+    (j) THE STREAK: a 10k or a 5k on the Sunday of a near-ceiling week (day 46) replaces the long run and
+        reads under NEAR_CEILING_ACWR on its last day; the §PRO6 fold takes the larger of the race-free
+        and race-in readings, so the week still counts and the down week is pulled forward to 24 Aug as
+        it was before SH-69.
+    (k) CAUTION, A RACE ON THE LAST DAY: the conservative plan's soft reading is the last-day sample,
+        which is the race itself; the race-in test reads the day before it, so the week is laid as it is
+        with SH-69 stubbed out and publishes the race-free reading (10k on day 46, half on day 53)."""
+    from datetime import date, timedelta
+    fails, got = [], {}
+    rec, lays = [], []
+    orig, orig_lay = E._max_week_trimp, E._lay_within_ceiling
+
+    def _rec(*a, **k):
+        r = orig(*a, **k)
+        if k.get("race") is not None:
+            rec.append((str(a[3])[:10], k["race_hi"], k["race_floor"], r))
+        return r
+
+    def _rec_lay(lay, total, breaches, swap=None, jr=False):
+        out = orig_lay(lay, total, breaches, swap=swap, jr=jr)
+        lays.append((str(((swap or {}).get("judge") or {}).get("start"))[:10], total, out[2]))
+        return out
+
+    def build(typ, days, stub=False, drop=False):
+        def extra(db, today):
+            rec.clear(); lays.clear()      # the seed's own regeneration ran before this
+            if drop:
+                db.execute("DELETE FROM objectives WHERE priority='B'")
+            else:
+                db.execute("UPDATE objectives SET date=?, type=? WHERE priority='B'",
+                           ((today + S.timedelta(days=days)).isoformat(), typ))
+        kw = {"_max_week_trimp": _rec, "_lay_within_ceiling": _rec_lay}
+        if stub:
+            kw["_tuneup_kw"] = lambda *a, **k: {}
+        undo = _patch_globals(**kw)
+        try:
+            plan = S.json.loads(_golden_build({}, extra, None))
+        finally:
+            undo()
+        return plan, list(rec), list(lays)
+
+    def weeks_of(plan):
+        return sorted([w for ph in ("rebase", "base", "build", "peak", "taper") if isinstance(plan.get(ph), dict)
+                       for w in plan[ph].get("weeks", [])], key=lambda w: w["start"])
+
+    def tu_week(plan):
+        return next((w for w in weeks_of(plan) if any(s.get("tune_up") for s in w.get("sessions") or [])), None)
+
+    # ---- (a) + (b) --------------------------------------------------------------------------------
+    rows = {}
+    for typ, days in (("10k", 9), ("10k", 44), ("half", 9), ("half", 13), ("10k", 48)):
+        plan, log, laid = build(typ, days)
+        w = tu_week(plan)
+        tag = f"{typ}@{days}"
+        if w is None:
+            fails.append(f"(a) {tag}: no tune-up laid")
+            continue
+        races = [s for s in w["sessions"] if s.get("race")]
+        if len(races) != 1 or abs(races[0]["km"] - round(E.RACE_KM[typ], 1)) > 0.05:
+            fails.append(f"(a) {tag}: race laid as {[(s['date'], s['km']) for s in races]}, want one at "
+                         f"{round(E.RACE_KM[typ], 1)} km")
+        if not any((s.get("kind") or "").startswith("long") and (s.get("km") or 0) > 0 and not s.get("race")
+                   for s in w["sessions"]):
+            fails.append(f"(a) {tag}: the week lost its long run")
+        ch = (w.get("limits") or {}).get("chronic") or {}
+        mine = [x for x in log if x[0] == w["start"]]
+        floor_hit = bool(mine) and abs(mine[-1][3] - mine[-1][2]) < 1e-6
+        below = bool(mine) and mine[-1][3] < mine[-1][2] - 1e-6
+        within = ch.get("laid") is not None and ch["laid"] <= ch["ceiling"] + 0.05
+        rows[tag] = {"start": w["start"], "km": w["km"], "chronic": ch.get("laid"), "ceiling": ch.get("ceiling"),
+                     "binds": ch.get("binds"), "floor_hit": floor_hit,
+                     "searched": [round(x, 1) for x in mine[-1][1:]] if mine else None}
+        if below:
+            fails.append(f"(a) {tag}: the training was cut below the floor: {mine[-1]}")
+        stepped = [x for x in laid if x[0] == w["start"]]
+        if mine and stepped and stepped[-1][2] < mine[-1][2] - 1e-6:
+            fails.append(f"(a) {tag}: the final lay stepped the training below the floor: "
+                         f"{round(stepped[-1][2], 1)} < {round(mine[-1][2], 1)}")
+        if not within and not (floor_hit and ch.get("binds") and ch.get("headroom", 0) < 0):
+            fails.append(f"(a) {tag}: chronic gain {ch.get('laid')} over the ceiling {ch.get('ceiling')} "
+                         f"without the floor holding it (floor hit {floor_hit}, binds {ch.get('binds')})")
+        if tag == "10k@48" and (not mine or abs(mine[-1][3] - mine[-1][1]) > 1e-9):
+            fails.append(f"(b) the shipped placement was re-sized by its tune-up search: {mine}")
+    got["placements"] = rows
+    if not any(r["floor_hit"] for r in rows.values()):
+        fails.append("(a) fixture — no placement reaches the floor, so the floor's read is untested")
+
+    # ---- (c) + (f) --------------------------------------------------------------------------------
+    _p0, log0, _x0 = build("10k", 44, drop=True)
+    if log0:
+        fails.append(f"(c) a plan with no tune-up ran a tune-up search: {log0[:2]}")
+    fixed, _l1, _x1 = build("10k", 44)
+    stubbed, _l2, _x2 = build("10k", 44, stub=True)
+    w_fix, w_stub = tu_week(fixed), tu_week(stubbed)
+    before_fix = [w for w in weeks_of(fixed) if w_fix and w["start"] < w_fix["start"]]
+    before_stub = [w for w in weeks_of(stubbed) if w_fix and w["start"] < w_fix["start"]]
+    if S.json.dumps(before_fix, sort_keys=True, default=str) != S.json.dumps(before_stub, sort_keys=True, default=str):
+        fails.append("(c) weeks before the tune-up's week moved with SH-69 stubbed out")
+    ch_stub = ((w_stub or {}).get("limits") or {}).get("chronic") or {}
+    got["tooth"] = {"stubbed_chronic": ch_stub.get("laid"), "fixed_chronic":
+                    (((w_fix or {}).get("limits") or {}).get("chronic") or {}).get("laid")}
+    if not (ch_stub.get("laid") is not None and ch_stub["laid"] > ch_stub["ceiling"] + 0.5):
+        fails.append(f"(f) TOOTH: with `_tuneup_kw` stubbed the 10k on day 44 stays within the ceiling "
+                     f"({ch_stub.get('laid')} vs {ch_stub.get('ceiling')}) — the limb (a) reads proves nothing")
+
+    # ---- (g) the down week after a floor-held tune-up --------------------------------------------
+    def down_after(plan):
+        ws = weeks_of(plan)
+        i = next((j for j, x in enumerate(ws) if any(s.get("tune_up") for s in x.get("sessions") or [])), None)
+        nxt = ws[i + 1] if i is not None and i + 1 < len(ws) else None
+        return nxt if (nxt and E._is_down(nxt)) else None
+    h_fix, _hl, _hx = build("half", 13)
+    h_stub, _hl2, _hx2 = build("half", 13, stub=True)
+    dn_fix, dn_stub = down_after(h_fix), down_after(h_stub)
+    got["trough_after"] = {"fixed": (dn_fix or {}).get("intent_km"), "stubbed": (dn_stub or {}).get("intent_km")}
+    if not (dn_fix and dn_stub):
+        fails.append("(g) fixture — the week after the half on day 13 is not a down week")
+    elif abs(dn_fix["intent_km"] - dn_stub["intent_km"]) > 0.02 * dn_stub["intent_km"]:
+        fails.append(f"(g) the down week after the floor-held half lays {dn_fix['intent_km']} km against "
+                     f"{dn_stub['intent_km']} without SH-69: its trough anchor lost the training the race took")
+
+    # ---- (d) caution, low CTL --------------------------------------------------------------------
+    mon = date(2026, 11, 16)
+    d7 = [(mon + timedelta(days=i)).isoformat() for i in range(7)]
+    zc = {"easy_top": 390, "easy": 420, "marathon": 350, "threshold": 330, "interval": 310}
+    tu_c = {"date": d7[2], "km": E.RACE_KM["10k"], "zone": "threshold", "pace_sec": 330,
+            "label": "TT", "type": "10k", "tune_up": True}
+    shape_c = [{"wk": 1, "km": 35, "runs": 5, "long": 10.5, "strides": 0, "quality": [], "intent": "Base"}]
+
+    def caution(stub):
+        rec.clear()
+        kw = {"_max_week_trimp": _rec}
+        if stub:
+            kw["_tuneup_kw"] = lambda *a, **k: {}
+        undo = _patch_globals(**kw)
+        try:
+            w = E.generate_block([dict(x) for x in shape_c], mon, 30.0, 32.0, 390, zones=zc,
+                                 regime="caution", race=tu_c)[0][0]
+        finally:
+            undo()
+        dt = {}
+        for s in w["sessions"]:
+            dt[s["date"]] = dt.get(s["date"], 0.0) + float(s.get("trimp") or 0.0)
+        curve = E.project_forward(dt, 30.0, 32.0, d7[0])
+        pk = max((p["acwr"] for p in curve if p["date"] != tu_c["date"] and p["acwr"]), default=None)
+        train = round(sum(v for d, v in dt.items() if d != tu_c["date"]), 1)
+        return w, pk, train, list(rec)
+
+    wc, pk_c, tr_c, log_c = caution(False)
+    _wc0, pk_c0, tr_c0, _ = caution(True)
+    floor_c = bool(log_c) and abs(log_c[-1][3] - log_c[-1][2]) < 1e-6
+    got["caution"] = {"peak_other_days": pk_c, "stubbed": pk_c0, "training": tr_c, "stubbed_training": tr_c0,
+                      "floor_hit": floor_c}
+    if not log_c:
+        fails.append("(d) the caution week ran no tune-up search")
+    elif not (pk_c is not None and pk_c <= E.ACWR_HARD + 1e-9) and not floor_c:
+        fails.append(f"(d) caution: peak {pk_c} on the days around the race, over ACWR_HARD, and the floor "
+                     "did not hold the week")
+    if log_c and log_c[-1][3] < log_c[-1][2] - 1e-6:
+        fails.append(f"(d) caution: the training was cut below the floor: {log_c[-1]}")
+    if not (tr_c < tr_c0 and (pk_c or 0) <= (pk_c0 or 0) + 1e-9):
+        fails.append(f"(d) caution: the race-in test did not give the race room (training {tr_c} vs "
+                     f"{tr_c0}, peak {pk_c} vs {pk_c0})")
+
+    # ---- (e) straddle ---------------------------------------------------------------------------
+    tu_s = {"date": d7[1], "km": E.RACE_KM["10k"], "zone": "threshold", "pace_sec": 330,
+            "label": "TT", "type": "10k", "tune_up": True}
+    shape_s = [{"wk": i + 1, "km": 55, "runs": 5, "long": 20, "strides": 0, "quality": [],
+                "intent": "Build — specific"} for i in range(4)]
+    A_s = dict(regime="assertive", consec_hard=1, last_nondown=600.0,
+               recent_longs=[18.0, 19.0, 20.0, 20.0], recent_eq=[60.0, 62.0, 64.0, 66.0],
+               recent_session_eq=[13.0, 14.0, 14.5, 15.0])
+    seed_s = (60.0, 66.0)
+
+    def strad(today_i, rc, series):
+        c, a = seed_s
+        for d in d7[:today_i]:
+            t = series.get(d, 0.0)
+            c = E._ewma_step(c, t, E.TAU_CTL); a = E._ewma_step(a, t, E.TAU_ATL)
+        return E.generate_block([dict(x) for x in shape_s], mon, c, a, 390, today=mon + timedelta(days=today_i),
+                                day_series=series, race=rc, **A_s)[0]
+
+    def keys(w, lo="0000"):
+        return [(s["date"], s.get("kind"), round(s.get("km") or 0.0, 1)) for s in w["sessions"] if s["date"] >= lo]
+
+    wm = strad(0, tu_s, {})
+    ch_m = (wm[0].get("limits") or {}).get("chronic") or {}
+    if not (ch_m.get("laid") is not None and ch_m["laid"] <= ch_m["ceiling"] + 0.05):
+        fails.append(f"(e) Monday's tune-up week is over the ceiling: {ch_m.get('laid')} vs {ch_m.get('ceiling')}")
+    lay = {s["date"]: float(s.get("trimp") or 0.0) for s in wm[0]["sessions"]}
+    diff_date_only = False
+    for ti in range(1, 7):
+        series = {d: lay.get(d, 0.0) for d in d7[:ti]}
+        lived = ti > 1
+        wt = strad(ti, [dict(tu_s, past=True)] if lived else tu_s, series)
+        if keys(wt[0], d7[ti]) != keys(wm[0], d7[ti]) or any(keys(wt[i]) != keys(wm[i]) for i in range(1, len(wm))):
+            fails.append(f"(e) regenerated on {d7[ti]} (race {'run' if lived else 'ahead'}): the days ahead or a "
+                         f"later week differ from Monday's — {keys(wt[0], d7[ti])} vs {keys(wm[0], d7[ti])}")
+        if lived:
+            w2 = strad(ti, [{"date": tu_s["date"], "past": True}], series)
+            diff_date_only = diff_date_only or keys(w2[0], d7[ti]) != keys(wm[0], d7[ti])
+    if not diff_date_only:
+        fails.append("(e) fixture — a date-only past spec reads the days after the race as Monday did, so "
+                     "the spec's distance is not what keeps them")
+    got["straddle"] = {"monday_chronic": ch_m.get("laid"), "date_only_differs": diff_date_only}
+
+    # ---- (h) the down week after a tune-up, every day of the week and frozen -----------------------
+    shape_h = [dict(shape_s[0], role="build"),
+               {"wk": 2, "km": 45, "runs": 5, "long": 16, "strides": 0, "quality": [], "intent": "Down week",
+                "role": "down"},
+               dict(shape_s[1], wk=3, role="build")]
+
+    def walk(n, series):
+        c, a = seed_s
+        for d in d7[:n]:
+            t = series.get(d, 0.0)
+            c = E._ewma_step(c, t, E.TAU_CTL); a = E._ewma_step(a, t, E.TAU_ATL)
+        return c, a
+
+    def gen_h(ti, rc, series, pins):
+        c, a = walk(ti, series)
+        kw = {}
+        if ti:
+            kw = dict(today=mon + timedelta(days=ti), day_series=series,
+                      pinned_past=({d: dict(pins[d]) for d in pins if d < d7[ti]}, set(d7[:ti])))
+        return E.generate_block([dict(x) for x in shape_h], mon, c, a, 390, race=rc, **kw, **A_s)[0]
+
+    def down_key(w):
+        return (w.get("intent_km"), keys(w))
+
+    wh = gen_h(0, tu_s, {}, {})
+    pins_h = {x["date"]: x for x in wh[0]["sessions"]}
+    lay_h = {x["date"]: float(x.get("trimp") or 0.0) for x in wh[0]["sessions"]}
+    if not (E._is_down(wh[1]) and any(x["date"] == tu_s["date"] and x.get("race") for x in wh[0]["sessions"])):
+        fails.append("(h) fixture — no tune-up laid on the Tuesday, or the week after it is not a down week")
+    reads, last_h = {"Mon": down_key(wh[1])}, None
+    for ti in range(1, 7):
+        series = {d: lay_h.get(d, 0.0) for d in d7[:ti]}
+        last_h = gen_h(ti, [dict(tu_s, past=True)] if ti > 1 else tu_s, series, pins_h)
+        reads[d7[ti]] = down_key(last_h[1])
+    c7, a7 = walk(7, {d: lay_h.get(d, 0.0) for d in d7})
+    froz = E._split_freeze([dict(x) for x in shape_h], mon, (c7, a7), 390, None, None, {d7[0]: last_h[0]},
+                           mon + timedelta(days=7), regime="assertive", consec_hard=A_s["consec_hard"],
+                           last_nondown=A_s["last_nondown"], recent_longs=A_s["recent_longs"],
+                           recent_eq=A_s["recent_eq"], recent_session_eq=A_s["recent_session_eq"],
+                           race=[dict(tu_s, past=True)])[0]
+    w_fz = next((x for x in froz if x["start"] == (mon + timedelta(days=7)).isoformat()), None)
+    reads["frozen"] = down_key(w_fz) if w_fz else None
+    got["trough_every_day"] = {k: v[0] if v else None for k, v in reads.items()}
+    if len({S.json.dumps(v, default=str) for v in reads.values()}) != 1:
+        fails.append(f"(h) the down week after the tune-up differs by regeneration day: "
+                     f"{ {k: (v[0] if v else None) for k, v in reads.items()} }")
+
+    # ---- (i) SH-72's limit after the race --------------------------------------------------------
+    def strad_i(today_i, rc, series, acts, race_km):
+        c, a = walk(today_i, series)
+        return E.generate_block([dict(x) for x in shape_s], mon, c, a, 390, today=mon + timedelta(days=today_i),
+                                day_series=series, race=rc, week_actuals=acts, week_race_km=race_km, **A_s)[0]
+    undo = _patch_globals(_WEEK_KM_MAX=40.0)
+    try:
+        wi = strad(0, tu_s, {})
+        lay_i = {x["date"]: float(x.get("trimp") or 0.0) for x in wi[0]["sessions"]}
+        km_i = {x["date"]: float(x.get("km") or 0.0) for x in wi[0]["sessions"]}
+        bad_i = []
+        for ti in range(1, 7):
+            series = {d: lay_i.get(d, 0.0) for d in d7[:ti]}
+            run = [d for d in d7[:ti] if km_i.get(d)]
+            acts = (len(run), round(sum(km_i[d] for d in run), 1))
+            wt = strad_i(ti, [dict(tu_s, past=True)] if ti > 1 else tu_s, series, acts,
+                         E.RACE_KM["10k"] if ti > 1 else 0.0)
+            if keys(wt[0], d7[ti]) != keys(wi[0], d7[ti]):
+                bad_i.append((d7[ti], keys(wt[0], d7[ti]), keys(wi[0], d7[ti])))
+    finally:
+        undo()
+    got["week_km_after_race"] = {"monday_km": wi[0]["km"], "differs": bad_i or "none"}
+    if bad_i:
+        fails.append(f"(i) with a 40 km weekly limit the days ahead move after the race: {bad_i[0]}")
+
+    # ---- (j) the near-ceiling streak counts a tune-up week ------------------------------------------
+    streaks = {}
+    for typ in ("10k", "5k"):
+        pj, _lj, _xj = build(typ, 46)
+        wsj = weeks_of(pj)
+        ij = next((j for j, x in enumerate(wsj) if any(s.get("tune_up") for s in x.get("sessions") or [])), None)
+        if ij is None or ij == 0:
+            fails.append(f"(j) {typ}@46: no tune-up week to read")
+            continue
+        tw, pw = wsj[ij], wsj[ij - 1]
+        st_t = ((tw.get("limits") or {}).get("tissue") or {}).get("streak")
+        st_p = ((pw.get("limits") or {}).get("tissue") or {}).get("streak")
+        pulled = [x["start"] for x in wsj if x.get("deload_pulled") or x.get("deload_forced")]
+        streaks[typ] = {"eow": tw.get("proj_acwr"), "streak": [st_p, st_t], "deloads": pulled}
+        if not (tw.get("proj_acwr") is not None and tw["proj_acwr"] < E.NEAR_CEILING_ACWR):
+            fails.append(f"(j) fixture — {typ}@46's race-in reading {tw.get('proj_acwr')} is not under "
+                         f"NEAR_CEILING_ACWR, so a race-in-only fold would count it anyway")
+        if st_p is None or st_t != st_p + 1 or pulled != ["2026-08-24"]:
+            fails.append(f"(j) {typ}@46: streak {st_p} → {st_t}, deloads {pulled}; want +1 and the down "
+                         "week pulled to 2026-08-24, as the plan read before SH-69")
+    got["streak"] = streaks
+
+    # ---- (k) caution, a race on the week's last day -------------------------------------------------
+    def build_c(typ, days, stub=False):
+        def extra(db, today):
+            db.execute("UPDATE objectives SET date=?, type=? WHERE priority='B'",
+                       ((today + S.timedelta(days=days)).isoformat(), typ))
+        undo = _patch_globals(**({"_tuneup_kw": lambda *a, **k: {}} if stub else {}))
+        try:
+            return S.json.loads(_golden_build({}, extra, "caution"))
+        finally:
+            undo()
+    lastday = {}
+    for typ, days in (("10k", 46), ("half", 53)):
+        wf, wsb = tu_week(build_c(typ, days)), tu_week(build_c(typ, days, stub=True))
+        if not (wf and wsb):
+            fails.append(f"(k) {typ}@{days}: no tune-up week under caution")
+            continue
+        rf = next(x for x in wf["sessions"] if x.get("tune_up"))
+        if rf["date"] != (E._date(wf["start"]) + timedelta(days=6)).isoformat():
+            fails.append(f"(k) fixture — {typ}@{days} is not on its week's last day")
+        tr = lambda w: round(sum(float(x.get("trimp") or 0.0) for x in w["sessions"] if not x.get("race")), 1)
+        lastday[f"{typ}@{days}"] = {"training": tr(wf), "stubbed": tr(wsb), "soft": wf.get("proj_acwr_soft"),
+                                    "stubbed_soft": wsb.get("proj_acwr_soft")}
+        if keys(wf) != keys(wsb) or wf.get("proj_acwr_soft") != wsb.get("proj_acwr_soft"):
+            fails.append(f"(k) {typ}@{days} under caution: the race on the last day moved its own week "
+                         f"({lastday[f'{typ}@{days}']})")
+    got["caution_last_day"] = lastday
+
+    return _st("det", "tuneup-ceiling",
+               "SH-69 — a tune-up's week is searched with the race laid in it, so the chronic ramp, the "
+               "peak, the soft ratio and the week eq_km see its load and the training around it gives way, "
+               "down to a floor (BUILD_DOWN_FRAC of the charge the week would lay without it) below which "
+               "the race cannot cut it; a week held at the floor reads over on the chronic axis; the race "
+               "keeps its distance and the week its long run; a plan with no tune-up runs no tune-up search; "
+               "a straddling week reads as Monday laid it before and after the race",
+               passed=not fails,
+               expect="every placement within the ceiling or floor-held and reading over · shipped placement "
+                      "unchanged · no search without a tune-up · earlier weeks unmoved · caution other-day peak "
+                      "under ACWR_HARD or floor-held · straddle days identical Mon–Sun · stubbed: day 44 over",
+               got={**got, "failures": fails or "none"})
+
+
 def _stc_race_lifecycle():
     """§RL — the objectives status machine actually transitions: a passed race with a matching run
     settles 'done' (outcome carries the result + goal comparison), a passed race with no run holds
@@ -27942,6 +28319,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_race_finish(), lambda: _stc_race_day_landing(),
                  lambda: _stc_race_session(),   # §RACE
                  lambda: _stc_tuneup_session(),  # §TT2
+                 lambda: _stc_tuneup_ceiling(),  # SH-69
                  lambda: _stc_race_lifecycle(), lambda: _stc_backup_export(),
                  lambda: _stc_cli_no_scheduler(), lambda: _stc_client_ip_trust(),
                  lambda: _stc_csrf_origin_ipv6(),

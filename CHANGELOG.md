@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.99.1] - 2026-11-29
+
+### Fixed
+
+- **A tune-up race no longer takes its week past the plan's limits.** A B or C race is put on its day after the
+  week has been sized: it replaces that day's run, clears the hard sessions in the two days before it, and its real
+  load is counted. When the race cost more than the run it replaced, for example a race on a day the plan had kept
+  for rest, or a half marathon, the week could go past the fitness gain per week, the load ratio and the impact
+  load that hold every other week. The week is now sized with the race in it, so the runs around a tune-up get
+  shorter to make room for it, by up to about a fifth of the week's training, about what a down week gives up. A
+  race that does not fit even then, such as a half marathon on a rest day, keeps the week at that floor, and the
+  week's limits show the fitness gain past its ceiling. The race keeps its full distance, and the week keeps its
+  long run, shortened with the other runs when the week is cut. A week whose race fits comes out as before. Its
+  load-ratio reading is now the higher of the reading with the race and the reading without it, since the plan
+  checks both; in the conservative plan, where that reading is taken on the week's last day, a race on that day
+  would be the reading itself, so there the reading without the race is used. A tune-up week still counts as a week
+  near the ceiling whenever the week without the race would have. The down week after a tune-up is sized off the
+  week the plan built, not the shortened one. In the conservative plan the week's highest single-day load ratio now
+  counts the race too, apart from race day itself, which no change to the other runs can lower. The weeks before a
+  tune-up, and every plan without one, are unchanged. (SH-69)
+
 ## [0.99.0] - 2026-11-29
 
 ### Added
