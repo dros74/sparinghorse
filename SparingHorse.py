@@ -1348,6 +1348,8 @@ def _structure_cached(db, aid, date_iso=None, fetch=True, min_s=RD_MIN_RUN_S, st
         st["streams_final"] = streams_are_final(act)
     except (RunalyzeError, requests.RequestException, KeyError, ValueError) as e:
         return cached, e
+    if streams:
+        _hrwindow_store(db, aid, streams)           # SH-54 — the same streams give the HR window
     db.execute("INSERT OR REPLACE INTO structcache (activity_id, structure, cached_at) "
                "VALUES (?,?,?)", (aid, json.dumps(st), _now_iso()))
     db.commit()
@@ -1513,6 +1515,14 @@ CREATE TABLE IF NOT EXISTS trackcache (
 CREATE TABLE IF NOT EXISTS structcache (
     activity_id INTEGER PRIMARY KEY,
     structure   TEXT,
+    cached_at   TEXT
+);
+
+-- SH-54 — the best 20-minute HR window of a run (versioned JSON from best_hr_window), written wherever
+-- the run's streams are fetched; derive_lthr reads it cached-only.
+CREATE TABLE IF NOT EXISTS hrwindow (
+    activity_id INTEGER PRIMARY KEY,
+    data        TEXT,
     cached_at   TEXT
 );
 
@@ -4489,9 +4499,13 @@ def run_sync(backfill=False):
             structures = classify_recent(db)
         except Exception:
             structures = None
+        try:                                    # SH-54 — HR windows for the threshold read; never fail the sync
+            hrwindows = hrwindow_backfill(db)
+        except Exception:
+            hrwindows = None
         set_meta(db, "last_sync", _now_iso())
         db.commit()
-        return {"ok": True, "activities": act, "health": health, "structures": structures,
+        return {"ok": True, "activities": act, "health": health, "structures": structures, "hrwindows": hrwindows,
                 "last_sync": get_meta(db, "last_sync"), "backfill": backfill}
     finally:
         db.close()
@@ -4516,6 +4530,10 @@ def delete_activity_local(db, aid):
         db.execute("DELETE FROM structcache WHERE activity_id=?", (aid,))   # §RD — no orphan structure
     except sqlite3.OperationalError:
         pass                                       # minimal det fixture without the table
+    try:
+        db.execute("DELETE FROM hrwindow WHERE activity_id=?", (aid,))      # SH-54 — nor an orphan window
+    except sqlite3.OperationalError:
+        pass
     db.commit()
     return True
 
@@ -4551,8 +4569,8 @@ NON_SESSION_KINDS = ("rest",)   # plan entries that prescribe NO run — never m
 # ── LTHR (lactate-threshold HR) derivation — see [[hr-zones-lthr-design]] ─────
 # A data-derived LTHR anchors HR zones + the effort monitor more accurately than %HRmax at the
 # easy↔threshold turnpoint (two runners, same HRmax, can have thresholds 15+ bpm apart). Slice #1 is
-# STREAMLESS on purpose (reads activities.hr_avg/duration only) → token-free + seed-testable; the
-# best-20-min-window via live MCP streams is a later refinement.
+# Two reads, both token-free at read time: the best 20-minute HR window of each run (SH-54, cached at
+# sync from streams already fetched) and, until enough windows exist, the whole-run average below.
 LTHR_MIN_SEC = 20 * 60      # a qualifying sustained effort lasts ≥20 min …
 LTHR_MAX_SEC = 70 * 60      # … and ≤70 min (longer drifts below threshold; whole-run avg understates LTHR)
 LTHR_QUAL_FRAC = 0.85       # … at ≥85% robust HRmax — a genuine threshold+ effort, not an easy run
@@ -4581,6 +4599,163 @@ MANUAL_LTHR_FRESH_DAYS = 42   # ≤ this old ⇒ high confidence (a recent field
 MANUAL_LTHR_OK_DAYS = 84      # ≤ this old ⇒ moderate; older ⇒ low (re-test or clear it)
 MANUAL_LTHR_RANGE = (100, 220)  # plausible human LTHR band (bpm) — validation for the setting
 _CONF_RANK = {"high": 3, "moderate": 2, "low": 1, "none": 0}
+
+# SH-54 — the stream read. A whole-run average understates LTHR: warm-ups, cool-downs and the floats of
+# an interval day all pull it down. The best 20 minutes of HR inside a continuous effort of 30 minutes
+# or more reads the threshold directly (Friel's field test is the last 20 minutes of a 30-minute effort).
+# Stretches where a wrist sensor locks onto the step rate (HR within HR_LOCK_TOL of steps per minute for
+# HR_LOCK_MIN_S or longer) are dropped first: a locked trace reads the cadence, not the heart, and on an
+# easy run it sits near threshold. A real pulse at threshold runs a few beats under the step rate, so
+# only a sustained match counts as a lock. Computed wherever a run's streams are already fetched and
+# cached per run (hrwindow), so derive_lthr stays a token-free read of the database.
+LTHR_WINDOW_S = 20 * 60       # the window the threshold is read over
+LTHR_STREAM_MIN_S = 30 * 60   # a run shorter than this is above threshold for most of it (a 5k race)
+LTHR_WINDOW_COVER = 0.9       # a window needs this share of its time in clean samples
+LTHR_STREAM_MIN_N = 3         # stream reads needed before they replace the whole-run read
+HR_LOCK_TOL = 4               # |HR − steps per minute| at or under this is a candidate lock sample …
+HR_LOCK_MIN_S = 60            # … and a run of them this long is a lock
+HR_GAP_S = 30                 # a sample gap longer than this is a pause, not running time
+HRWIN_VERSION = 1             # bump when best_hr_window's reading changes, so cached rows refresh
+LTHR_SKIP_KINDS = ("interval", "strides")   # structures whose best window mixes reps and recoveries
+
+
+def best_hr_window(streams, window_s=LTHR_WINDOW_S):
+    """The highest time-weighted average HR over any `window_s` stretch of a run, from its raw streams
+    (time, heart_rate, cadence). Cadence-locked stretches are removed first (see HR_LOCK_*), and a
+    window must keep LTHR_WINDOW_COVER of its time in clean samples. Returns {"v", "hr" (None when no
+    window qualifies), "span_s" (the run's recorded time), "locked_s"}. Pure, so the battery can lock it."""
+    tim = streams.get("time") or []
+    hr = streams.get("heart_rate") or []
+    cad = streams.get("cadence") or []
+    mult = 2 if cadence_is_halved(cad) else 1
+    pts = []
+    for i in range(min(len(tim), len(hr))):
+        t, h = tim[i], hr[i]
+        if t is None or not h or (pts and t <= pts[-1][0]):
+            continue
+        c = cad[i] if i < len(cad) else None
+        pts.append((float(t), float(h), (c * mult) if c else None))
+    out = {"v": HRWIN_VERSION, "hr": None, "span_s": 0, "locked_s": 0}
+    if len(pts) < 2:
+        return out
+    # each sample owns the time to the next one; a gap longer than HR_GAP_S is a pause and owns nothing
+    dts = [(pts[i + 1][0] - pts[i][0]) if pts[i + 1][0] - pts[i][0] <= HR_GAP_S else 0.0
+           for i in range(len(pts) - 1)] + [0.0]
+    out["span_s"] = int(round(sum(dts)))
+    near = [c is not None and abs(h - c) <= HR_LOCK_TOL for _, h, c in pts]
+    clean = [True] * len(pts)
+    i = 0
+    while i < len(pts):
+        if not near[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(pts) and near[j + 1]:
+            j += 1
+        if pts[j][0] - pts[i][0] + dts[j] >= HR_LOCK_MIN_S:
+            for k in range(i, j + 1):
+                clean[k] = False
+            out["locked_s"] += int(round(sum(dts[i:j + 1])))
+        i = j + 1
+    # two pointers over time: the window [t_a, t_a + window_s), its clean time and clean HR·time
+    best, b, cov, acc = None, 0, 0.0, 0.0
+    for a in range(len(pts)):
+        if pts[-1][0] - pts[a][0] < window_s - HR_GAP_S:
+            break                                   # what is left of the run is shorter than a window
+        while b < len(pts) and pts[b][0] < pts[a][0] + window_s:
+            if clean[b]:
+                cov += dts[b]; acc += dts[b] * pts[b][1]
+            b += 1
+        if cov >= window_s * LTHR_WINDOW_COVER:
+            v = acc / cov
+            best = v if best is None or v > best else best
+        if clean[a]:
+            cov -= dts[a]; acc -= dts[a] * pts[a][1]
+    out["hr"] = round(best, 1) if best is not None else None
+    return out
+
+
+def _hrwindow_store(db, aid, streams):
+    """Cache best_hr_window for a run whose streams were just fetched. Never raises: a missing table
+    (minimal fixture) or an odd stream leaves the run unread, and the whole-run read covers it."""
+    try:
+        w = best_hr_window(streams)
+        db.execute("INSERT OR REPLACE INTO hrwindow (activity_id, data, cached_at) VALUES (?,?,?)",
+                   (aid, json.dumps(w), _now_iso()))
+    except (sqlite3.OperationalError, TypeError, ValueError):
+        pass
+
+
+def hrwindow_backfill(db, days=LTHR_RECENT_DAYS, cap=12, today=None):
+    """SH-54 sync hook: read the HR window of recent runs that could feed the threshold read and have
+    no current-version row yet (30 minutes or more, average HR at or above LTHR_QUAL_FRAC − 5 points of
+    HRmax, so easy runs are not fetched). Bounded per sync and polite between fetches, like
+    classify_recent; a run read here also gets its structure if it had none (same streams, no second
+    fetch). Best-effort: a failure never fails a sync. Returns the number of runs read."""
+    from datetime import timedelta
+    today = today or datetime.now().date()
+    rmax = _robust_hrmax(db)
+    if not rmax:
+        return 0
+    since = (today - timedelta(days=days)).isoformat()
+    floor = int(rmax * (LTHR_QUAL_FRAC - 0.05))
+    rows = db.execute(
+        "SELECT a.id, a.date, h.data FROM activities a LEFT JOIN hrwindow h ON h.activity_id=a.id "
+        "WHERE " + RUN_FAMILY_SQL.replace("sport", "a.sport") + " AND a.date>=? AND a.date<=? AND a.duration>=? "
+        "AND a.hr_avg>=? ORDER BY a.date DESC", (since, today.isoformat(), LTHR_STREAM_MIN_S, floor)).fetchall()
+    todo = []
+    for r in rows:
+        try:
+            cur = json.loads(r["data"]) if r["data"] else None
+        except (ValueError, TypeError):
+            cur = None
+        if not cur or cur.get("v") != HRWIN_VERSION:
+            todo.append(r)
+    n = 0
+    for i, r in enumerate(todo[:cap]):
+        if i:
+            time.sleep(PAGE_DELAY)
+        try:
+            act = activity_details(r["id"])
+            streams = act.get("streams") or {}
+            if not streams and not streams_are_final(act):
+                continue                           # streams still landing: try again next sync
+            _hrwindow_store(db, r["id"], streams)
+            st, _ = _structure_cached(db, r["id"], date_iso=r["date"], fetch=False)
+            if st is None and streams:
+                st = classify_structure(streams, _zones_asof(db, r["date"]))
+                st["streams_final"] = streams_are_final(act)
+                db.execute("INSERT OR REPLACE INTO structcache (activity_id, structure, cached_at) "
+                           "VALUES (?,?,?)", (r["id"], json.dumps(st), _now_iso()))
+            db.commit()
+            n += 1
+        except (RunalyzeError, requests.RequestException, KeyError, ValueError):
+            continue
+    return n
+
+
+def _hrwindow_reads(db):
+    """{activity_id: best-window HR} for every run with a current-version read. Empty without the table."""
+    try:
+        rows = db.execute("SELECT activity_id, data FROM hrwindow").fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    out = {}
+    for r in rows:
+        try:
+            d = json.loads(r["data"])
+        except (ValueError, TypeError):
+            continue
+        if d.get("v") == HRWIN_VERSION and d.get("hr"):
+            out[r["activity_id"]] = d["hr"]
+    return out
+
+
+def _skip_structure(db, aid):
+    """True when the run's cached structure says reps and recoveries (interval / strides): its average,
+    and its best window, mix both. Cached-only; an unread run is not skipped."""
+    st, _ = _structure_cached(db, aid, fetch=False, stale_ok=False)
+    return bool(st and st.get("ok") and st.get("kind") in LTHR_SKIP_KINDS)
 
 
 def _robust_hrmax(db):
@@ -4640,10 +4815,13 @@ def derive_lthr(db, today=None):
     field test, self-calibrating. For a CONTINUOUS hard effort (a race, or a tempo with little
     warmup/cooldown) the whole-run avg HR ≈ LTHR; we pool qualifying efforts (≥20 min, ≤70 min, ≥85%
     robust HRmax) and take a robust-high percentile. Thin/zero data ⇒ a %HRmax proxy at LOW confidence
-    (provisional — that crudeness is the very reason we prefer a derived LTHR). STREAMLESS by design:
-    reads activities.hr_avg/duration only, so it's token-free and testable on the synthetic seed (the
-    best-20-min-window via live MCP streams is a later slice). Known bias: understates LTHR for
-    STRUCTURED tempos (warmup/cooldown dilute the whole-run avg) — fine for a confidence-flagged v1.
+    (provisional — that crudeness is the very reason we prefer a derived LTHR). 
+    SH-54: when LTHR_STREAM_MIN_N recent runs carry a cached stream read (best_hr_window: the best 20
+    minutes of a continuous effort of 30 minutes or more, cadence lock removed), the same robust-high
+    percentile is taken over those windows instead (method 'stream'). The whole-run read stays as the
+    fallback (method 'whole_run'); it understates LTHR for structured tempos, whose warm-up and
+    cool-down dilute the average. Both reads leave out runs whose cached structure is intervals or
+    strides. Still a read of the database only: token-free and testable on the synthetic seed.
 
     Returns {lthr, source, confidence, n, n_recent, hrmax, pct_hrmax, provisional}:
       • source: 'manual' (the athlete's field-tested entry, age-decayed) | 'derived' (from efforts) |
@@ -4661,22 +4839,46 @@ def derive_lthr(db, today=None):
         auto = {**base, "lthr": None, "source": None, "confidence": "none", "pct_hrmax": None}
     else:
         floor = int(rmax * LTHR_QUAL_FRAC)
+
+        def _ago(iso):
+            try:
+                return (today - _d.fromisoformat(iso[:10])).days
+            except (TypeError, ValueError):
+                return None
+        # SH-54 — the stream read first: the best 20-minute HR of each recent continuous effort of 30
+        # minutes or more (hrwindow, cached at sync), interval and strides days left out. It replaces
+        # the whole-run read once LTHR_STREAM_MIN_N runs carry one.
+        win = _hrwindow_reads(db)
+        stream = []
+        if win:
+            for r in db.execute(
+                    "SELECT id, date FROM activities WHERE " + RUN_FAMILY_SQL + " AND duration>=? "
+                    "AND date<=?", (LTHR_STREAM_MIN_S, today.isoformat())).fetchall():
+                h, ago = win.get(r["id"]), _ago(r["date"])
+                if (h and h >= floor and ago is not None and 0 <= ago <= LTHR_RECENT_DAYS
+                        and not _skip_structure(db, r["id"])):
+                    stream.append(h)
         rows = db.execute(
-            "SELECT date, hr_avg, duration FROM activities WHERE " + RUN_FAMILY_SQL +
+            "SELECT id, date, hr_avg, duration FROM activities WHERE " + RUN_FAMILY_SQL +
             " AND hr_avg IS NOT NULL AND duration IS NOT NULL AND duration BETWEEN ? AND ? AND hr_avg>=?",
             (LTHR_MIN_SEC, LTHR_MAX_SEC, floor)).fetchall()
         quals = []   # (days_ago, hr_avg) for every qualifying sustained hard effort
         for r in rows:
-            try:
-                days_ago = (today - _d.fromisoformat(r["date"][:10])).days
-            except (TypeError, ValueError):
-                days_ago = None
-            quals.append((days_ago, int(r["hr_avg"])))
+            if _skip_structure(db, r["id"]):
+                continue                               # SH-54 — floats and recoveries dilute the average
+            quals.append((_ago(r["date"]), int(r["hr_avg"])))
         n = len(quals)
         n_recent = sum(1 for d, _ in quals if d is not None and 0 <= d <= LTHR_RECENT_DAYS)
-        if n == 0:
+        if len(stream) >= LTHR_STREAM_MIN_N:
+            lthr = round(_pctile(stream, LTHR_PCTL))
+            confidence = "high" if len(stream) >= 5 else "moderate"
+            auto = {**base, "lthr": lthr, "source": "derived", "method": "stream", "confidence": confidence,
+                    "n": n, "n_recent": n_recent, "n_stream": len(stream),
+                    "pct_hrmax": round(lthr / rmax, 3)}
+        elif n == 0:
             # No sustained hard effort to read — proxy off HRmax, honestly flagged provisional/low.
             auto = {**base, "lthr": round(rmax * LTHR_HRMAX_PROXY), "source": "hrmax_proxy",
+                    "method": "hrmax_proxy", "n_stream": len(stream),
                     "confidence": "low", "pct_hrmax": LTHR_HRMAX_PROXY, "provisional": True}
         else:
             # Prefer the RECENT pool when it's substantial (LTHR drifts up as fitness returns);
@@ -4685,8 +4887,8 @@ def derive_lthr(db, today=None):
             pool = recent_hrs if len(recent_hrs) >= 3 else [hr for _, hr in quals]
             lthr = _pctile(pool, LTHR_PCTL)
             confidence = ("high" if n_recent >= 5 else "moderate" if n_recent >= 2 else "low")
-            auto = {**base, "lthr": lthr, "source": "derived", "confidence": confidence,
-                    "n": n, "n_recent": n_recent, "pct_hrmax": round(lthr / rmax, 3)}
+            auto = {**base, "lthr": lthr, "source": "derived", "method": "whole_run", "confidence": confidence,
+                    "n": n, "n_recent": n_recent, "n_stream": len(stream), "pct_hrmax": round(lthr / rmax, 3)}
     mv, mconf, set_on, age = _manual_lthr(db, today)
     if mv and _CONF_RANK[mconf] >= _CONF_RANK[auto["confidence"]]:
         return {**base, "n": auto["n"], "n_recent": auto["n_recent"], "lthr": mv,
@@ -5697,6 +5899,27 @@ EFFICIENCY_WINDOW_D = 180      # how much history the chart carries (a rebuild's
 EFFICIENCY_RECENT_N = 6        # runs per side of the recent-vs-prior median comparison
 
 
+def _aerobic_ceiling(db):
+    """The top of Z2 in bpm on the app's own LTHR-anchored grid (hr_zones), or None without one.
+    One definition of an aerobic run for every reader of it: the efficiency card and the race
+    blocks card both keep runs whose average HR sits at or below this."""
+    try:
+        cuts = (hr_zones(db) or {}).get("cutoffs") or []
+        return cuts[1] if len(cuts) > 1 else None
+    except Exception:
+        return None
+
+
+def _run_kmh(r):
+    """A run_metrics row's speed in km/h. `speed_kmh` is Runalyze's own `x_pace` and is not always
+    present; distance ÷ duration is the same quantity and is always there, so a run is never
+    silently dropped for a missing upstream field (that would thin a series without a trace and
+    bias it toward whatever Runalyze happened to compute)."""
+    if r.get("speed_kmh"):
+        return r["speed_kmh"]
+    return (r["km"] / (r["dur_s"] / 3600.0)) if (r.get("km") and r.get("dur_s")) else None
+
+
 def efficiency_signal(db, window_days=EFFICIENCY_WINDOW_D, recent_n=EFFICIENCY_RECENT_N):
     """§EF — aerobic efficiency: speed per heartbeat, one point per run, with temperature beside it.
 
@@ -5723,20 +5946,8 @@ def efficiency_signal(db, window_days=EFFICIENCY_WINDOW_D, recent_n=EFFICIENCY_R
     # +1.4%/30d (r 0.40); restricted to aerobic runs it is far cleaner, because March's HR-176 5k
     # efforts stop being compared against August's HR-133 easy hours. The ceiling is the app's OWN
     # LTHR-anchored top of Z2 — not a number invented for this chart.
-    z2_top = None
-    try:
-        cuts = (hr_zones(db) or {}).get("cutoffs") or []
-        z2_top = cuts[1] if len(cuts) > 1 else None
-    except Exception:
-        z2_top = None
-    # `speed_kmh` is Runalyze's own `x_pace` and is not always present; distance ÷ duration is the
-    # same quantity and is always there, so a run is never silently dropped for a missing upstream
-    # field — it would have thinned the series invisibly and biased it toward whatever Runalyze
-    # happened to compute.
-    def _kmh(r):
-        if r.get("speed_kmh"):
-            return r["speed_kmh"]
-        return (r["km"] / (r["dur_s"] / 3600.0)) if (r.get("km") and r.get("dur_s")) else None
+    z2_top = _aerobic_ceiling(db)
+    _kmh = _run_kmh
     runs = [(r, _kmh(r)) for r in rows
             if (r.get("km") or 0) >= EFFICIENCY_MIN_KM and r.get("hr")
             and (z2_top is None or r["hr"] <= z2_top)]
@@ -5885,8 +6096,9 @@ def durability_builds(db, rows, today=None):
     "bands": [{"median","n"}|None per band], "race_pct"}.
 
     Current build = the earliest upcoming A objective (date ≥ today); without one, the 140 days ending
-    today ("Last 20 weeks"). Past builds = race_result activities at the current race's distance (the
-    ±15% match _race_day_activity uses; no current race → the longest race distance present), newest 3.
+    today ("Last 20 weeks"). Past builds = past_race_picks, the race blocks card's own pick: the races
+    at the current race's distance (no current race → the longest distance raced), the newest 4, or the
+    newest 3 plus the personal best when it is older; "pb" marks the personal best.
     A run inside two windows belongs to the LATER race — except a build's own race run, which always
     stays with its build. ANY run carrying a race result (a half raced inside a marathon build is a race
     effort, not a long run) is flagged race, drawn as a ring, and stays out of the fit and the bands;
@@ -5907,17 +6119,18 @@ def durability_builds(db, rows, today=None):
     race_type, cur_date = (obj["type"], obj["date"]) if obj else (None, None)
     cur_end = _d.fromisoformat(cur_date) if cur_date else today
 
-    target_km = RACE_KM.get(race_type) if race_type else None
     races_all = db.execute(
         "SELECT id, date, distance, duration FROM activities "
         "WHERE LOWER(sport) LIKE '%run%' AND json_extract(raw,'$.race_result') IS NOT NULL").fetchall()
     race_ids = {r["id"] for r in races_all}             # every race effort, whatever its distance
-    races = races_all
-    if not target_km and races:                         # no current A race → the longest race distance present
-        target_km = max(r["distance"] for r in races)
-    if target_km:
-        races = [r for r in races if abs(r["distance"] - target_km) / target_km <= 0.15]
-    races = sorted(races, key=lambda r: r["date"])[-3:]             # the newest 3 past builds
+    # the past builds = the race blocks card's own pick (past_race_picks), so both cards compare the
+    # same races and agree on the personal best
+    try:
+        _, picks, pb_pick = past_race_picks(db, race_type, today, exclude_date=cur_date)
+    except sqlite3.OperationalError:                   # minimal det fixtures: no race clock columns
+        picks, pb_pick = [], None
+    races = [{"id": p["row"]["id"], "date": p["date"], "pb": p is pb_pick}
+             for p in picks if p["row"] is not None]
 
     # windows: (race_date − 140d, race_date], race day included; a run inside two windows → the later
     # race — except a race run itself, which always belongs to its OWN build (a 42 km race effort
@@ -5975,11 +6188,195 @@ def durability_builds(db, rows, today=None):
     for b in past:
         d = _d.fromisoformat(b["race_date"])
         b["label"] = f"{_MONTH_ABBR[d.month]} {d.year}" if years.count(d.year) > 1 else str(d.year)
-    timed = [(r["duration"], b) for b, (_, r) in zip(past, spans[:-1]) if r["duration"]]
-    if timed:                                           # PB = the fastest finish among the kept past builds
-        min(timed, key=lambda t: t[0])[1]["pb"] = True
+    for b, (_, r) in zip(past, spans[:-1]):
+        b["pb"] = r["pb"]                               # the personal best is always among the past builds
     return {"min_km": DURABILITY_BUILD_MIN_KM, "current": current, "past": past,
             "bands": [label for _, _, label in DURABILITY_BANDS]}
+
+
+# ── Race blocks: the weeks before each race, side by side ─────────────────────────────────────
+# One line per race block, aligned on race day: week 20 on the left, race week on the right, the
+# race itself left out. The current block (the upcoming A race) sits beside the runner's past
+# races at the same distance, so each week of this block reads against the same week of earlier
+# ones. Display-only and HR-derived in part, so PRIVATE-ONLY, like efficiency and durability.
+BLOCK_WEEKS = 20          # the window the card draws (140 days before race day)
+BLOCK_PAST_MAX = 4        # past races drawn beside the current block
+BLOCK_VARS = ("km", "trimp", "longest", "ctl", "easy_hr", "easy_pace", "ef", "easy_share", "temp")
+
+
+def pick_past_races(races, n=BLOCK_PAST_MAX):
+    """Which past races a block comparison draws: the newest `n`, unless the personal best is older
+    than all of them, in which case the newest `n − 1` plus the PB. `races` are dicts with "date"
+    (ISO) and "seconds"; returns (picked oldest-first, the PB dict or None). A finish-time tie goes to
+    the earlier race, so the pick is stable. Fewer than `n` races → all of them."""
+    races = sorted(races, key=lambda r: r["date"])
+    if not races:
+        return [], None
+    pb = min(races, key=lambda r: (r["seconds"], r["date"]))
+    recent = races[-n:]
+    if pb not in recent:
+        recent = sorted(races[-(n - 1):] + [pb], key=lambda r: r["date"]) if n > 1 else [pb]
+    return recent, pb
+
+
+def past_race_picks(db, race_type, today, exclude_date=None, n=BLOCK_PAST_MAX):
+    """The past races a build-vs-build comparison draws, shared by the race blocks and durability cards
+    so both show the same races and the same personal best. Races = the race corpus (`_ft_race_corpus`:
+    races tagged in Runalyze, plus marathons found by distance) before `today`, at `race_type`'s
+    distance; `race_type` None (no current race) takes the longest standard distance raced, marathon
+    when there is none. `exclude_date` leaves out the current race's own day. Picked by pick_past_races.
+    Returns (race_type, picked oldest-first, pb); each picked dict also carries "row", the race run itself
+    (id, distance, duration, hr_avg, raw: the longest run at the distance that day) or None."""
+    corpus = [dict(r) for r in _ft_race_corpus(db) if r["date"] < today.isoformat() and r["date"] != exclude_date]
+    if race_type not in RACE_KM:
+        raced = [r["type"] for r in corpus if r["type"] in RACE_KM]
+        race_type = max(raced, key=lambda t: RACE_KM[t]) if raced else "marathon"
+    target_km = RACE_KM[race_type]
+    picked, pb = pick_past_races([r for r in corpus if r["type"] == race_type], n)
+    for r in picked:
+        r["row"] = db.execute(
+            "SELECT id, distance, duration, hr_avg, raw FROM activities WHERE date=? AND " + RUN_FAMILY_SQL +
+            " AND distance BETWEEN ? AND ? ORDER BY distance DESC LIMIT 1",
+            (r["date"], target_km * 0.85, target_km * 1.15)).fetchone()
+    return race_type, picked, pb
+
+
+def race_blocks(db, today=None):
+    """The race blocks card's read. Returns {"ok", "race_type", "weeks", "z2_top", "min_km",
+    "today", "blocks": [...]} with blocks oldest-first and the current block last; each block
+    {"key", "label", "name", "race_date", "is_current", "pb", "seconds", "race_hr", "race_temp",
+    "weeks": [20 entries, week 20 first, each a dict or None]}. A week dict carries "w" (weeks out,
+    1 = race week), "start", "end", "state" ("done" | "partial" | "planned"), and the variables of
+    BLOCK_VARS (None where the week has no reading):
+      • km, trimp, longest, runs: the week's runs (trimp is running TRIMP). On the current block a
+        partial week adds the plan's remaining sessions, and a future week is the plan's.
+      • ctl: the all-sport fitness curve (reconstruct_history's roll) on the week's last day; on the
+        current block the roll continues through the plan's TRIMP to race week.
+      • easy_hr, easy_pace (s/km), ef (metres per heartbeat), easy_n: the week's aerobic runs, the
+        efficiency card's own test (average HR at or below the top of Z2, at least
+        EFFICIENCY_MIN_KM). Run so far only, never planned.
+      • easy_share: % of the week's running time spent in those aerobic runs.
+      • temp: the time-weighted temperature of the week's runs.
+    Current block = the earliest upcoming A objective at a standard race distance; its type sets
+    the distance of the past races (without one, the longest distance raced). Past races =
+    past_race_picks, the same races the durability card compares. ok is False with a reason when there is neither a past race nor a current one."""
+    from datetime import date as _d, timedelta as _td
+    today = today or _d.today()
+    if isinstance(today, str):
+        today = _d.fromisoformat(today)
+    try:
+        obj = db.execute(
+            "SELECT type, label, date FROM objectives WHERE priority='A' AND status='upcoming' "
+            "AND removed_at IS NULL AND date >= ? ORDER BY date LIMIT 1", (today.isoformat(),)).fetchone()
+    except sqlite3.OperationalError:            # minimal det fixtures carry no objectives table
+        obj = None
+    if obj is not None and obj["type"] not in RACE_KM:
+        obj = None
+    race_type, picked, pb = past_race_picks(db, obj["type"] if obj else None, today,
+                                            exclude_date=obj["date"] if obj else None)
+    z2_top = _aerobic_ceiling(db)
+    base = {"race_type": race_type, "weeks": BLOCK_WEEKS, "z2_top": z2_top,
+            "min_km": EFFICIENCY_MIN_KM, "today": today.isoformat()}
+    if not picked and not obj:
+        return {**base, "ok": False, "blocks": [],
+                "reason": f"no past {race_type} and no upcoming {race_type} as the A race"}
+
+    # every run once (run_metrics: deduped, ignores dropped), bucketed by date
+    runs_by_day = {}
+    for r in run_metrics(db, with_projection=False):
+        if r.get("date") and (r.get("km") or 0) > 0:
+            runs_by_day.setdefault(r["date"], []).append(r)
+
+    # the plan's sessions, for the current block's days still to run: after today, and today's own
+    # session until a run lands on it (the race session itself excluded)
+    planned = {}
+    if obj:
+        try:
+            prow = db.execute("SELECT plan FROM plans ORDER BY id DESC LIMIT 1").fetchone()
+        except sqlite3.OperationalError:
+            prow = None
+        plan = json.loads(prow["plan"]) if prow else {}
+        for w in _plan_all_weeks(plan) if plan else []:
+            for s in w.get("sessions", []):
+                d = s.get("date") or ""
+                still_ahead = d > today.isoformat() or (d == today.isoformat() and not runs_by_day.get(d))
+                if still_ahead and d < obj["date"] and (s.get("km") or 0) > 0 and not s.get("race"):
+                    planned.setdefault(d, []).append(s)
+
+    # fitness: one roll over the whole history, continued through the plan to the current race
+    daily = dict(daily_trimp_series(db))
+    for d, ss in planned.items():
+        daily[d] = daily.get(d, 0.0) + sum(s.get("trimp") or 0 for s in ss)
+    ends = [today] + ([_d.fromisoformat(obj["date"])] if obj else [])
+    ctl_on = {}
+    if daily:
+        ctl_on = {p["date"]: p["ctl"] for p in roll(daily, min(_d.fromisoformat(d) for d in daily), max(ends))}
+
+    def _week(start, end, w, current):
+        days = [(start + _td(days=i)).isoformat() for i in range(7)]
+        rs = [r for d in days if d <= today.isoformat() for r in runs_by_day.get(d, [])]
+        plan_s = [s for d in days for s in planned.get(d, [])] if current else []
+        if start > today and not plan_s:
+            return None
+        state = "planned" if start > today else "partial" if (current and end >= today) else "done"
+        km = sum(r["km"] for r in rs) + sum(s["km"] for s in plan_s)
+        trimp = sum(r.get("trimp") or 0 for r in rs) + sum(s.get("trimp") or 0 for s in plan_s)
+        longest = max([r["km"] for r in rs] + [s["km"] for s in plan_s], default=0.0)
+        easy = [r for r in rs if z2_top and r.get("hr") and r["hr"] <= z2_top
+                and r["km"] >= EFFICIENCY_MIN_KM and r.get("dur_s") and _run_kmh(r)]
+        e_min = sum(r["dur_s"] for r in easy) / 60.0
+        e_km = sum(r["km"] for r in easy)
+        e_beats = sum(r["dur_s"] / 60.0 * r["hr"] for r in easy)
+        run_s = sum(r.get("dur_s") or 0 for r in rs)
+        tt = [r for r in rs if r.get("temp_c") is not None and r.get("dur_s")]
+        tsec = sum(r["dur_s"] for r in tt)
+        ctl_day = min(end, today) if state == "partial" and not plan_s else end
+        ctl = ctl_on.get(ctl_day.isoformat())
+        return {"w": w, "start": start.isoformat(), "end": end.isoformat(), "state": state,
+                "km": round(km, 1), "trimp": round(trimp), "longest": round(longest, 1),
+                "runs": len(rs) + len(plan_s),
+                "ctl": round(ctl, 1) if ctl is not None else None,
+                "easy_hr": round(e_beats / e_min, 1) if e_min else None,
+                "easy_pace": round(e_min * 60.0 / e_km) if e_km else None,
+                "ef": round(e_km * 1000.0 / e_beats, 3) if e_beats else None,
+                "easy_n": len(easy),
+                "easy_share": (round(sum(r["dur_s"] for r in easy) / run_s * 100.0, 1)
+                               if (run_s and z2_top and rs) else None),
+                "temp": round(sum(r["temp_c"] * r["dur_s"] for r in tt) / tsec, 1) if tsec else None}
+
+    def _block(race_date, current):
+        rd = _d.fromisoformat(race_date)
+        weeks = []
+        for w in range(BLOCK_WEEKS, 0, -1):
+            start = rd - _td(days=7 * w)
+            weeks.append(_week(start, start + _td(days=6), w, current))
+        return weeks
+
+    blocks = []
+    for r in picked:
+        row = r["row"]
+        raw = {}
+        if row is not None:
+            try:
+                raw = json.loads(row["raw"] or "{}")
+            except (ValueError, TypeError):
+                raw = {}
+        name = ((raw.get("race_result") or {}).get("name") if isinstance(raw.get("race_result"), dict) else None)
+        blocks.append({"key": r["date"], "label": "", "name": name, "race_date": r["date"],
+                       "is_current": False, "pb": r is pb, "seconds": round(r["seconds"]),
+                       "race_hr": row["hr_avg"] if row is not None else None,
+                       "race_temp": raw.get("temperature"),
+                       "weeks": _block(r["date"], False)})
+    years = [_d.fromisoformat(b["race_date"]).year for b in blocks]
+    for b in blocks:
+        d = _d.fromisoformat(b["race_date"])
+        b["label"] = f"{_MONTH_ABBR[d.month]} {d.year}" if years.count(d.year) > 1 else str(d.year)
+    if obj:
+        d = _d.fromisoformat(obj["date"])
+        blocks.append({"key": obj["date"], "label": f"{d.year} · now", "name": obj["label"],
+                       "race_date": obj["date"], "is_current": True, "pb": False, "seconds": None,
+                       "race_hr": None, "race_temp": None, "weeks": _block(obj["date"], True)})
+    return {**base, "ok": True, "blocks": blocks}
 
 
 WORKED_EXAMPLE_LOOKBACK = 21   # days back to find a same-route peer (terrain held, fitness ~held)
@@ -9078,6 +9475,15 @@ def api_efficiency():
     if err:
         return err
     return jsonify(efficiency_signal(get_db(), window_days=days))
+
+
+@app.get("/api/race-blocks")
+def api_race_blocks():
+    """The race blocks card: the 20 weeks before each race, the current block beside the past ones.
+    Carries race results and HR-derived lines → PRIVATE-ONLY, like efficiency and durability."""
+    if READONLY:
+        return jsonify(ok=False, error="race blocks are private"), 403
+    return jsonify(race_blocks(get_db()))
 
 
 @app.get("/api/projector")

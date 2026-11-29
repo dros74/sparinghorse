@@ -164,6 +164,14 @@ __SH_DEMOBAR__
       <div class="panel"><div class="chart" id="chart" tabindex="0" role="group" aria-label="Weekly running volume — Left and Right arrows pan one week, PageUp and PageDown a window, Home and End to the ends"><div class="empty">No activities synced yet.</div></div></div>
     </details>
 
+    <!-- Race blocks: the 20 weeks before each race, aligned on race day, this block beside past ones.
+         PRIVATE-only (race results + HR-derived lines): app.js removes it on the public box.
+         Populated by loadBlocks from /api/race-blocks. -->
+    <details class="section" id="sec-blocks" data-mtab="fitness">
+      <summary><h2>Race blocks <span class="muted secsub">— week by week, this block against your past races</span></h2></summary>
+      <div class="panel rbcard" id="rbcard"><div id="rbbody"><div class="empty loading">Loading…</div></div></div>
+    </details>
+
     <details class="section" id="sec-drift" data-mtab="plan">
       <summary><h2>Plan drift <span class="muted secsub">— how far the road has moved from its founding statement</span></h2></summary>
       <div class="panel" id="drift"><div class="empty loading">Loading…</div></div>

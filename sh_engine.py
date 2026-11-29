@@ -55,7 +55,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.99.1"
+ENGINE_VERSION = "0.102.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -8747,7 +8747,11 @@ def _ft_race_corpus(db):
         if not (FT_RACE_PACE_MIN[0] <= secs / 60 / RACE_KM[typ] <= FT_RACE_PACE_MIN[1]):
             continue
         races[r["date"]] = {"date": r["date"], "type": typ, "seconds": secs}
-    for o in db.execute("SELECT date, type, outcome FROM objectives WHERE status='done'").fetchall():
+    try:
+        settled = db.execute("SELECT date, type, outcome FROM objectives WHERE status='done'").fetchall()
+    except sqlite3.OperationalError:          # a minimal fixture carries no objectives table
+        settled = []
+    for o in settled:
         try:
             oc = json.loads(o["outcome"] or "{}")
         except (ValueError, TypeError):

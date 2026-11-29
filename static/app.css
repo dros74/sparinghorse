@@ -456,6 +456,62 @@
     .durhead{font-size:20px}
     .durtbl{min-width:470px}                              /* 5 builds keep their cells; the wrap scrolls */
   }
+  /* Race blocks — one chart, a variable picker. The current block wears the accent (the course
+     being run); past races take four card-scoped series hues in date order, checked for colour-blind
+     separation against both grounds. Labels are HTML in % of the plot box (det/axis-legibility). */
+  .rbcard{--rb1:#257de0;--rb2:#f47230;--rb3:#00b894;--rb4:#f2a600;min-width:0}
+  [data-theme="dark"] .rbcard{--rb1:#338ced;--rb2:#e76624;--rb3:#00a888;--rb4:#d28e05}
+  .rbbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between}
+  .rbchips{display:flex;flex-wrap:wrap;gap:6px}
+  .rbchip{font:500 13px var(--sans);min-height:34px;padding:5px 12px;border-radius:3px;cursor:pointer;
+    background:var(--surface2);color:var(--text);border:1px solid var(--line);display:inline-flex;align-items:center;gap:8px}
+  .rbchip i{display:inline-block;width:16px;height:3px;border-radius:2px}
+  .rbchip .fin{color:var(--muted)}
+  .rbchip[aria-pressed="true"]{background:var(--surface);border-color:var(--text);box-shadow:0 0 0 1px var(--text)}
+  .rbseg,.rbpicker{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:3px;padding:3px;gap:2px}
+  .rbpicker{display:flex;margin-top:12px}
+  .rbseg button,.rbpicker button{font:500 13px var(--sans);min-height:34px;padding:6px 12px;border:0;border-radius:3px;
+    cursor:pointer;background:transparent;color:var(--muted)}
+  .rbseg button[aria-pressed="true"],.rbpicker button[aria-pressed="true"]{background:var(--text);color:var(--surface)}
+  .rbhead{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:14px}
+  .rbhead b{font-size:15px;font-weight:600}
+  .rbhead span{font-size:12px;color:var(--muted)}
+  .rbplot{position:relative;margin-top:6px;touch-action:pan-y;outline-offset:4px}
+  .rbplot svg{display:block;width:100%;height:auto}
+  .rbgrid{stroke:var(--line);stroke-width:1}
+  .rbcross{stroke:var(--muted);stroke-width:1;opacity:.6}
+  .rbline path{fill:none;stroke:var(--c);stroke-linejoin:round;stroke-linecap:round}
+  .rbline circle{fill:var(--c)}
+  .rbline.dim{opacity:.18}
+  .rbtick{position:absolute;font-size:11px;color:var(--muted);pointer-events:none;white-space:nowrap}
+  .rbtick.y{left:0;text-align:right;transform:translateY(-50%)}
+  .rbtick.x{transform:translateX(-50%)}
+  .rbtick.x.end{transform:translateX(-85%)}
+  .rbend{position:absolute;font-size:11px;color:var(--text);transform:translateY(-50%);white-space:nowrap;pointer-events:none;
+    display:inline-flex;align-items:center;gap:4px}
+  .rbend i{display:inline-block;width:8px;height:3px;border-radius:2px}
+  .rbend.dim{color:var(--muted);opacity:.7}
+  .rbend.lead{font-weight:600}
+  .rbtip{position:absolute;top:2%;z-index:2;pointer-events:none;background:var(--surface);border:1px solid var(--line);
+    border-radius:3px;padding:6px 9px;font-size:12px;min-width:170px}
+  .rbtip .h{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+  .rbtip .r{display:grid;grid-template-columns:12px 1fr auto;gap:6px;align-items:center;line-height:1.6}
+  .rbtip .r i{display:inline-block;width:10px;height:3px;border-radius:2px}
+  .rbtip .r.dim{color:var(--muted)}
+  .rbtip .r em{font-style:normal;color:var(--muted);font-size:11px}
+  .rbdef{font-size:13px;line-height:1.5;color:var(--muted);margin:8px 0 0}
+  .rbnums{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+  .rbnums summary{cursor:pointer;font-size:13px;font-weight:600}
+  .rbtblwrap{overflow-x:auto;margin-top:8px}
+  .rbtbl{border-collapse:collapse;font-size:13px;width:100%;min-width:480px}
+  .rbtbl th,.rbtbl td{text-align:right;padding:3px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+  .rbtbl th:first-child{text-align:left}
+  .rbtbl thead th{font-size:11px;font-weight:600;color:var(--muted)}
+  .rbtbl td.plan{color:var(--muted);font-style:italic}
+  @media(max-width:760px){
+    .rbchip,.rbseg button,.rbpicker button{min-height:44px}   /* touch targets */
+    .rbend{display:none}                                       /* no room for the margin labels: the tooltip and table carry the values */
+  }
   /* §EF aerobic-efficiency card — two stacked panels, one shared time axis, no twin scales */
   .effcard{margin-top:14px}
   .effplot{position:relative;margin:4px 0 0}

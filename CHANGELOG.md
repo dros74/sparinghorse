@@ -10,6 +10,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.102.0] - 2026-11-29
+
+### Changed
+
+- **The derived threshold heart rate (LTHR) reads the best 20 minutes of each run, not its average.** For each
+  recent run of 30 minutes or more, the app now reads the highest 20-minute stretch of heart rate from the run's
+  stream and takes a high percentile of those windows. The whole-run average it used before read several beats
+  low: a warm-up, a cool-down or the floats of an interval session pull the average down, and that low reading
+  set the easy ceiling and every HR zone. Interval and strides days are now left out of the read, and stretches
+  where a wrist sensor locked onto the step rate (heart rate within 4 beats of steps per minute for a minute or
+  more) are taken out before a window is read. The windows are read at each sync, a few runs at a time, from the
+  streams the app already fetches; until three recent runs have one, the whole-run read stands in. A manual LTHR
+  entered in Settings still wins while it is fresh. New table `hrwindow` (one row per run, created on start).
+
+## [0.101.0] - 2026-11-29
+
+### Changed
+
+- **The Durability card compares against the same past races as the race blocks card.** It used to take the three
+  most recent races tagged as races in Runalyze, and named the fastest of those three as the personal best. It now
+  takes the four most recent races at the current race's distance, or the three most recent plus your personal best
+  when that race is older, from the same list the finish prediction reads (tagged races, plus marathons found by
+  distance). Both cards now show the same races and agree on which one is your personal best. With no upcoming A
+  race, both read the longest distance you have raced.
+
+## [0.100.0] - 2026-11-29
+
+### Added
+
+- **Race blocks, a new card between Weekly running volume and Plan drift.** It lays the 20 weeks before each race
+  side by side, lined up on race day: week 20 on the left, race week on the right, with the race itself left out.
+  Your current block (the upcoming A race) is the accent line. Beside it sit your past races at the same distance:
+  the four most recent, or the three most recent plus your personal best when that race is older. With fewer past
+  races you see all of them, and with none the card shows only the current block. Pick one variable at a time:
+  weekly volume, training load (TRIMP), longest run, fitness (CTL), easy-run heart rate, easy-run pace, easy-run
+  efficiency (metres per heartbeat), share of easy running, and temperature as context. Pick a race to bring its
+  line forward and fade the others; pick it again to show them all evenly. A 3-week average smooths the weekly
+  spikes, a hover shows every race's value for that week, and "Show the numbers" opens the table behind the chart.
+  The weeks still to run in the current block are drawn dashed from the plan (distance, load, longest run and
+  fitness only; the heart-rate lines use runs already done). Easy runs use the Aerobic efficiency card's own test:
+  average heart rate at or below the top of Z2, and 4 km or more. The card holds race results and heart-rate
+  lines, so it is private-only. New route: `GET /api/race-blocks` (private).
+
+### Changed
+
+- The Aerobic efficiency card and the race blocks card share one definition of an aerobic run and one speed
+  reading; the efficiency card reads exactly as before.
+
 ## [0.99.1] - 2026-11-29
 
 ### Fixed

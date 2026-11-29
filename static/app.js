@@ -1263,6 +1263,221 @@ function renderDurability(d){
   }
   drawDurability();
 }
+// ── Race blocks ─────────────────────────────────────────────────────────────
+// One chart, a variable picker: each line is the 20 weeks before one race, aligned on race day
+// (week 20 on the left, race week on the right). The current block is the accent line; past races
+// take the card's own series hues in date order. Picking a race brings its line forward and fades
+// the others; picking it again shows all of them evenly. Same plot discipline as the durability
+// card: a uniform-viewBox SVG for the marks, every label HTML in % of the plot box (no <text>).
+let RB = null;
+const rbState = {sel: undefined, v: null, smooth: false, hover: null};
+const RB_VARS = [
+  {k: "km", t: "Weekly volume", u: () => `${U.unit} per week`, zero: true, f: v => `${U.d(v, 0)} ${U.unit}`, ax: v => U.d(v, 0),
+   d: "Total running distance in the week."},
+  {k: "trimp", t: "Training load", u: () => "TRIMP per week", zero: true, f: v => Math.round(v), ax: v => Math.round(v),
+   d: "The week's running TRIMP added up: how much training stress the week carried."},
+  {k: "longest", t: "Longest run", u: () => U.unit, zero: true, f: v => `${U.d(v, 1)} ${U.unit}`, ax: v => U.d(v, 0),
+   d: "The week's single longest run."},
+  {k: "ctl", t: "Fitness (CTL)", u: () => "at the end of the week", zero: true, f: v => Math.round(v), ax: v => Math.round(v),
+   d: "Your fitness curve (42-day training load, all sports) read on the week's last day: the same model as the Fitness & fatigue chart."},
+  {k: "easy_hr", t: "Easy-run heart rate", u: () => "bpm, lower is better", f: v => `${Math.round(v)} bpm`, ax: v => Math.round(v),
+   d: "Average heart rate of the week's aerobic runs, weighted by time. Aerobic run: average HR at or below the top of Z2, the same test as the Aerobic efficiency card."},
+  {k: "easy_pace", t: "Easy-run pace", u: () => `per ${U.unit}, up is faster`, inv: true,
+   f: v => rbPace(v) + "/" + U.unit, ax: v => rbPace(v),
+   d: "Average pace of the same aerobic runs. The scale is flipped so up means faster."},
+  {k: "ef", t: "Easy-run efficiency", u: () => "metres per heartbeat", f: v => v.toFixed(2), ax: v => v.toFixed(2),
+   d: "Distance covered per heartbeat on the aerobic runs. Rising means easy running got cheaper."},
+  {k: "easy_share", t: "Share of easy running", u: () => "% of running time", zero: true, f: v => `${Math.round(v)} %`, ax: v => Math.round(v),
+   d: "The share of the week's running time spent in aerobic runs."},
+  {k: "temp", t: "Temperature", u: () => "°C, context", f: v => `${Math.round(v)} °C`, ax: v => Math.round(v),
+   d: "Air temperature on the week's runs, weighted by time. It explains pace and heart rate; it is not a training variable."},
+];
+function rbPace(secPerKm){
+  const s = Math.round(U.mi ? secPerKm * KM_PER_MI : secPerKm);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+function rbFinish(s){
+  if(!s) return "";
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.round(s % 60);
+  return `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`;
+}
+function rbPref(key, ok, dflt){
+  try{ const v = localStorage.getItem(key); if(v != null && ok(v)) return v; }catch(e){}
+  return dflt;
+}
+function rbSave(key, v){ try{ localStorage.setItem(key, v); }catch(e){} }
+// the hue a block wears: the current block takes the accent, past races the card's slots by date
+function rbHue(B, b){
+  if(b.is_current) return "var(--accent)";
+  const past = B.blocks.filter(x => !x.is_current);
+  return `var(--rb${past.indexOf(b) + 1})`;
+}
+// the drawn values for one block and variable: the raw weekly reading, or a trailing 3-week mean
+// over the weeks that have one (a gap stays a gap)
+function rbSeries(b, k){
+  const raw = b.weeks.map(w => w ? w[k] : null);
+  if(!rbState.smooth) return raw;
+  return raw.map((v, i) => {
+    if(v == null) return null;
+    const win = raw.slice(Math.max(0, i - 2), i + 1).filter(x => x != null);
+    return win.reduce((a, c) => a + c, 0) / win.length;
+  });
+}
+function rbTicks(lo, hi, n){
+  const span = (hi - lo) || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= n) || 10 * mag;
+  const a = Math.floor(lo / step) * step, out = [];
+  for(let t = a; t <= Math.ceil(hi / step) * step + step / 2; t += step) out.push(+t.toFixed(6));
+  return out;
+}
+const RB_BOX = {W: 600, H: 300, l: 46, r: 520, t: 10, b: 262};
+function rbChartHtml(B, V){
+  const {W, H, l, r, t, b} = RB_BOX;
+  const all = B.blocks.map(bl => rbSeries(bl, V.k));
+  const vals = all.flat().filter(v => v != null);
+  if(!vals.length) return {html: `<div class="empty">No week in these blocks has a ${esc(V.t.toLowerCase())} reading.</div>`, ok: false};
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if(V.zero) lo = Math.min(0, lo);
+  if(lo === hi){ lo -= 1; hi += 1; }
+  const ticks = rbTicks(lo, hi, 4); lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const X = i => l + (r - l) * i / 19;
+  const Y = v => { const f = (v - lo) / (hi - lo); return V.inv ? t + (b - t) * f : b - (b - t) * f; };
+  const pct = (v, of) => (v / of * 100).toFixed(2) + "%";
+  let marks = ticks.map(tv => `<line class="rbgrid" x1="${l}" x2="${r}" y1="${Y(tv).toFixed(1)}" y2="${Y(tv).toFixed(1)}"/>`).join("");
+  const order = B.blocks.map((_, i) => i).sort((i, j) => (B.blocks[i].key === rbState.sel) - (B.blocks[j].key === rbState.sel));
+  const ends = [];
+  order.forEach(i => {
+    const bl = B.blocks[i], s = all[i], hue = rbHue(B, bl);
+    const on = rbState.sel == null || bl.key === rbState.sel, lead = bl.key === rbState.sel;
+    let solid = "", dash = "", pen = false, lastDone = null;
+    s.forEach((v, j) => {
+      if(v == null){ pen = false; return; }
+      const st = bl.weeks[j].state, pt = `${X(j).toFixed(1)},${Y(v).toFixed(1)}`;
+      if(st === "done"){ solid += (pen ? "L" : "M") + pt; pen = true; lastDone = j; }
+      else{ dash += (dash ? "L" : (lastDone != null && lastDone === j - 1 ? `M${X(lastDone).toFixed(1)},${Y(s[lastDone]).toFixed(1)}L` : "M")) + pt; }
+    });
+    const w = lead ? 3 : 2;
+    marks += `<g class="rbline${on ? "" : " dim"}" style="--c:${hue}">`
+      + (solid ? `<path d="${solid}" stroke-width="${w}"/>` : "")
+      + (dash ? `<path d="${dash}" stroke-width="${w}" stroke-dasharray="5 4"/>` : "")
+      + s.map((v, j) => (v != null && (j === 0 || s[j - 1] == null) && (j === 19 || s[j + 1] == null))
+          ? `<circle cx="${X(j).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3"/>` : "").join("")
+      + `</g>`;
+    const li = s.map((v, j) => v != null ? j : -1).filter(j => j >= 0).pop();
+    if(li != null) ends.push({bl, on, lead, y: Y(s[li]), v: s[li]});
+  });
+  if(rbState.hover != null){
+    marks += `<line class="rbcross" x1="${X(rbState.hover).toFixed(1)}" x2="${X(rbState.hover).toFixed(1)}" y1="${t}" y2="${b}"/>`;
+  }
+  // end labels in the right margin, nudged apart top to bottom (at most five lines)
+  ends.sort((a, c) => a.y - c.y);
+  for(let i = 1; i < ends.length; i++) if(ends[i].y - ends[i - 1].y < 15) ends[i].y = ends[i - 1].y + 15;
+  const labels = ends.map(e => `<span class="rbend${e.on ? "" : " dim"}${e.lead ? " lead" : ""}" style="left:${pct(r + 8, W)};top:${pct(e.y, H)}">`
+    + `<i style="background:${rbHue(B, e.bl)}"></i>${esc(e.bl.label)} ${esc(String(V.f(e.v)))}</span>`).join("");
+  const ty = ticks.map(tv => `<span class="rbtick y" style="top:${pct(Y(tv), H)};width:${pct(l - 6, W)}">${esc(String(V.ax(tv)))}</span>`).join("");
+  const tx = [0, 5, 10, 15, 19].map(j => `<span class="rbtick x${j === 19 ? " end" : ""}" style="left:${pct(X(j), W)};top:${pct(b + 8, H)}">${j === 19 ? "race week" : 20 - j}</span>`).join("");
+  let tip = "";
+  if(rbState.hover != null){
+    const j = rbState.hover, wk = 20 - j;
+    const rows = B.blocks.map((bl, i) => {
+      const w = bl.weeks[j], v = all[i][j];
+      const note = !w ? "" : w.state === "planned" ? "plan" : w.state === "partial" ? "with plan" : "";
+      return `<div class="r${rbState.sel == null || bl.key === rbState.sel ? "" : " dim"}"><i style="background:${rbHue(B, bl)}"></i>`
+        + `<span>${esc(bl.label)}${note ? ` <em>${note}</em>` : ""}</span><b>${v == null ? "–" : esc(String(V.f(v)))}</b></div>`;
+    }).join("");
+    const left = X(j) / W > 0.55;
+    tip = `<div class="rbtip" style="${left ? `right:${pct(W - X(j) + 10, W)}` : `left:${pct(X(j) + 10, W)}`}">`
+      + `<div class="h">${wk === 1 ? "Race week" : `Week ${wk}`}</div>${rows}</div>`;
+  }
+  const svg = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">${marks}</svg>`;
+  return {ok: true, inner: `${svg}${ty}${tx}${labels}${tip}`,
+          html: `<div class="rbplot" role="img" aria-label="${esc(V.t)} by week before each race; the numbers are in the table below.">${svg}${ty}${tx}${labels}${tip}</div>`};
+}
+function rbTableHtml(B, V){
+  const all = B.blocks.map(bl => rbSeries(bl, V.k));
+  const head = B.blocks.map(bl => `<th scope="col">${esc(bl.label)}${bl.pb ? " · PB" : ""}</th>`).join("");
+  let rows = "";
+  for(let j = 0; j < 20; j++){
+    rows += `<tr><th scope="row">${j === 19 ? "Race week" : `Week ${20 - j}`}</th>` + B.blocks.map((bl, i) => {
+      const w = bl.weeks[j], v = all[i][j];
+      return `<td class="${w && w.state !== "done" ? "plan" : ""}">${v == null ? "–" : esc(String(V.f(v)))}</td>`;
+    }).join("") + `</tr>`;
+  }
+  return `<div class="rbtblwrap"><table class="rbtbl"><thead><tr><th></th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function drawBlocks(){
+  const host = $("#rbbody"); if(!host || !RB) return;
+  const B = RB, V = RB_VARS.find(x => x.k === rbState.v) || RB_VARS[0];
+  rbState.hover = null;
+  const chips = B.blocks.map(bl => {
+    const fin = bl.is_current ? (bl.race_date ? new Date(bl.race_date + "T00:00:00").toLocaleDateString(undefined, {day: "numeric", month: "short"}) : "")
+                              : rbFinish(bl.seconds);
+    const tip = bl.is_current ? `${bl.name || "Current race"}, ${bl.race_date}`
+      : `${bl.name || "Race"}, ${bl.race_date}: ${rbFinish(bl.seconds)}${bl.race_hr ? `, HR ${bl.race_hr}` : ""}${bl.race_temp != null ? `, ${bl.race_temp} °C` : ""}`;
+    return `<button type="button" class="rbchip" data-k="${esc(bl.key)}" aria-pressed="${String(rbState.sel === bl.key)}" title="${esc(tip)}">`
+      + `<i style="background:${rbHue(B, bl)}"></i><span>${esc(bl.label)}</span><span class="fin">${esc(fin)}${bl.pb ? " · PB" : ""}</span></button>`;
+  }).join("");
+  const picker = RB_VARS.map(x => `<button type="button" data-v="${x.k}" aria-pressed="${String(x.k === V.k)}">${esc(x.t)}</button>`).join("");
+  const chart = rbChartHtml(B, V);
+  const cur = B.blocks.find(bl => bl.is_current);
+  const hasPlan = cur && cur.weeks.some(w => w && w.state !== "done");
+  const nPast = B.blocks.filter(bl => !bl.is_current).length;
+  const foot = [
+    `Weeks are the 7 days before race day, so race week leaves the race out.`,
+    nPast ? `Past races: ${nPast === 1 ? "your one race" : `your ${nPast} most recent`} at this distance, with your personal best always among them.` : `No past race at this distance yet: the lines to compare against arrive with your first one.`,
+    hasPlan ? `Dashed: the plan's sessions still to run (distance, load, longest run and fitness only).` : "",
+    B.z2_top ? `Aerobic runs: average HR at or below ${B.z2_top} bpm (today's top of Z2) and ${Math.round(U.d(B.min_km))} ${U.unit} or more. Older blocks are judged on today's zones too, and heart-rate devices change over the years, so compare those lines loosely.` : `The heart-rate lines need your HR zones.`,
+  ].filter(Boolean).join(" ");
+  host.innerHTML = `
+    <div class="rbbar">
+      <div class="rbchips" role="group" aria-label="Races">${chips}</div>
+      <span class="rbseg" id="rbsmooth" role="group" aria-label="Smoothing"><button type="button" data-s="0" aria-pressed="${String(!rbState.smooth)}">Weekly</button><button type="button" data-s="1" aria-pressed="${String(rbState.smooth)}">3-week average</button></span>
+    </div>
+    <div class="rbpicker" role="group" aria-label="What to plot">${picker}</div>
+    <div class="rbhead"><b>${esc(V.t)}</b><span>${esc(V.u())}</span></div>
+    ${chart.html}
+    <p class="rbdef">${esc(V.d)}</p>
+    <details class="rbnums"><summary>Show the numbers</summary>${rbTableHtml(B, V)}</details>
+    <p class="durfoot">${foot}</p>`;
+  host.querySelectorAll(".rbchip").forEach(b => b.addEventListener("click", () => {
+    rbState.sel = rbState.sel === b.dataset.k ? null : b.dataset.k; drawBlocks(); }));
+  host.querySelectorAll(".rbpicker button").forEach(b => b.addEventListener("click", () => {
+    rbState.v = b.dataset.v; rbSave("sh.rbVar", b.dataset.v); drawBlocks(); }));
+  host.querySelectorAll("#rbsmooth button").forEach(b => b.addEventListener("click", () => {
+    rbState.smooth = b.dataset.s === "1"; rbSave("sh.rbSmooth", b.dataset.s); drawBlocks(); }));
+  const plot = host.querySelector(".rbplot");
+  if(plot){
+    const at = ev => {
+      const bx = plot.getBoundingClientRect(), sx = (ev.clientX - bx.left) / bx.width * RB_BOX.W;
+      return Math.max(0, Math.min(19, Math.round((sx - RB_BOX.l) / ((RB_BOX.r - RB_BOX.l) / 19))));
+    };
+    // the hover redraws the plot's inside only, so the plot keeps its focus and its listeners
+    const redraw = j => { if(j === rbState.hover) return; rbState.hover = j; plot.innerHTML = rbChartHtml(RB, V).inner; };
+    plot.addEventListener("pointermove", ev => redraw(at(ev)));
+    plot.addEventListener("pointerdown", ev => redraw(at(ev)));
+    plot.addEventListener("pointerleave", () => redraw(null));
+  }
+}
+function renderBlocks(d){
+  const host = $("#rbbody"); if(!host) return;
+  if(!d || d.ok === false){
+    host.innerHTML = `<div class="empty">No race blocks to compare yet. The chart starts once you have a past race at your goal distance, or an upcoming A race.</div>`;
+    return;
+  }
+  RB = d;
+  if(rbState.v == null) rbState.v = rbPref("sh.rbVar", v => RB_VARS.some(x => x.k === v), "km");
+  rbState.smooth = rbPref("sh.rbSmooth", v => v === "0" || v === "1", "0") === "1";
+  if(rbState.sel === undefined || (rbState.sel !== null && !d.blocks.some(b => b.key === rbState.sel))){
+    const cur = d.blocks.find(b => b.is_current), pb = d.blocks.find(b => b.pb);
+    rbState.sel = (cur || pb || {}).key || null;
+  }
+  drawBlocks();
+}
+async function loadBlocks(){
+  const body = $("#rbbody"); if(!body) return;              // the card is removed on the public box
+  try{ renderBlocks(await getJSON("/api/race-blocks")); }
+  catch(e){ tileFail(body, "Race blocks", loadBlocks, e); }
+}
 // Opportunistic page-load sync (private only): pull any activities synced to Runalyze since the
 // last sync — throttled server-side — so a run finished earlier today lands without the manual
 // button, and the readiness tile flips to "done ✓". Silent + non-blocking. A real (non-skipped)
@@ -1280,7 +1495,7 @@ async function touchSync(){
     if(!d || !d.ok || d.skipped) return;
     loadReadiness();
     if(d.activities && d.activities.added>0){
-      loadPlan(); loadShape(); loadRecent(); loadProjector(); loadWeekly(); loadEffort(); loadZones(); loadDurability(); loadEfficiency();
+      loadPlan(); loadShape(); loadRecent(); loadProjector(); loadWeekly(); loadEffort(); loadZones(); loadDurability(); loadEfficiency(); loadBlocks();
     }
   }catch(e){ /* offline / token issue — the tile just keeps its last-known state */ }
 }
@@ -4605,7 +4820,7 @@ if(SH_READONLY){
   // public view: health markers stay private; the readiness VERDICT tile stays (the server
   // redacts its inputs/HRV/note). Drop the write controls; surface read-only + the Log-in link.
   // §RB — the run browser (route geo + HR calendar) is private-only: drop its section + links too.
-  ["sec-health","sec-zones","settingsDialog","firstrun","sec-runs","runsLink","durcard","effcard"].forEach(id=>{const e=$("#"+id); if(e) e.remove();});
+  ["sec-health","sec-zones","settingsDialog","firstrun","sec-runs","runsLink","durcard","effcard","sec-blocks"].forEach(id=>{const e=$("#"+id); if(e) e.remove();});
   ["syncBtn","backfillBtn","backfillBox","planBtn","settingsBtn"].forEach(id=>{const e=$("#"+id); if(e) e.remove();});
   // SH-141 — the section list was built before the private sections left; drop their links too
   document.querySelectorAll("nav.rail a[data-sec]").forEach(a=>{ if(!document.getElementById(a.dataset.sec)) a.remove(); });
@@ -4665,7 +4880,7 @@ if(SH_PAGE==="today"){
 }else if(SH_READONLY){
   loadReadiness();   // the public dashboard: the verdict card only (the server redacts its inputs)
 }else{
-  loadReadiness(); loadHealth(); loadSettings(); loadSecrets(); loadAuth(); loadSystem(); loadDurability(); loadEfficiency();
+  loadReadiness(); loadHealth(); loadSettings(); loadSecrets(); loadAuth(); loadSystem(); loadDurability(); loadEfficiency(); loadBlocks();
   touchSync();   // pull today's run if it's already on Runalyze, then refresh "done ✓"
 }
 

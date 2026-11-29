@@ -13890,6 +13890,8 @@ def _stc_calibration_inventory():
     PLUMBING = {"LIMITS_LAID_TOL", "SNAPSHOT_BLANK_MIN_CTL", "HEALTH_GAP_PENDING_DAYS", "_SCHED_MEM", "PAGE_DELAY", "AUTO_SYNC_THROTTLE", "SCHED_STALE_HOURS", "PROFILE_VERSION", "STRUCT_VERSION",
                 "SUUNTO_ACTIVITY_RUNNING", "EXPORT_FORMAT",
                 "CAD_ONE_LEG_BELOW",   # SH-106 — which unit a cadence stream is in; a display fix, no plan reads it
+                "BLOCK_WEEKS", "BLOCK_PAST_MAX",   # race blocks card: how many weeks and past races it draws; display only
+                "HRWIN_VERSION",   # SH-54 — the HR-window cache schema version
                 # 0.55.1 — abuse dampers and the public by-id window: seconds and days of plumbing,
                 # not magnitudes the plan is computed from
                 "DEMO_RESET_MIN_GAP_S", "PUBLIC_ACTIVITY_WINDOW_DAYS",
@@ -18152,6 +18154,268 @@ def _stc_max_runs():
                passed=not fails, expect="every limb holds", got={"failures": fails or "none", **got})
 
 
+def _stc_lthr_streams():
+    """SH-54 — the stream read of LTHR. Locks: (a) best_hr_window finds the best 20-minute block exactly,
+    drops a cadence lock (HR within HR_LOCK_TOL of steps per minute for HR_LOCK_MIN_S or more) and reads
+    the clean running instead, reads a one-leg cadence as half the step rate, returns no window for a run
+    shorter than one, counts a pause as no running time (a short stop leaves the window, a 10-minute one
+    breaks it); (b) derive_lthr takes the stream read
+    (method 'stream', the LTHR_PCTL percentile of the windows) once LTHR_STREAM_MIN_N recent runs carry
+    one, leaves out a run whose cached structure is intervals, ignores a window from an older cache
+    version, and falls back to the whole-run read with fewer windows or no hrwindow table at all."""
+    import sqlite3 as _sq, json as _j
+    from datetime import date as _date
+    fails = []
+    t = list(range(0, 2400))
+    cad = [88] * 2400                                   # one-leg count: 176 steps per minute
+    w = S.best_hr_window({"time": t, "heart_rate": [140] * 600 + [170] * 1200 + [150] * 600, "cadence": cad})
+    if w["hr"] != 170.0 or w["locked_s"] != 0 or w["v"] != S.HRWIN_VERSION:
+        fails.append(f"(a) the 20-minute block at 170 should read 170 with nothing locked: {w}")
+    w = S.best_hr_window({"time": t, "heart_rate": [145] * 1200 + [176] * 900 + [145] * 300, "cadence": cad})
+    if w["hr"] != 145.0 or w["locked_s"] != 900:
+        fails.append(f"(a) a 15-minute lock at the step rate should be dropped and the clean 145 read: {w}")
+    w = S.best_hr_window({"time": t, "heart_rate": [145] * 1200 + [176] * 900 + [145] * 300, "cadence": [176] * 2400})
+    if w["locked_s"] != 900:
+        fails.append(f"(a) full steps-per-minute cadence should find the same lock: {w}")
+    w = S.best_hr_window({"time": t, "heart_rate": [145] * 1200 + [171] * 1200, "cadence": cad})
+    if w["hr"] != 171.0 or w["locked_s"] != 0:
+        fails.append(f"(a) HR 171 against 176 steps per minute is 5 apart, a real pulse, not a lock: {w}")
+    w = S.best_hr_window({"time": t, "heart_rate": [145] * 1200 + [172] * 1200, "cadence": cad})
+    if w["locked_s"] < 1100:
+        fails.append(f"(a) HR 172 against 176 steps per minute for 20 minutes is within 4, a lock: {w}")
+    w = S.best_hr_window({"time": t[:900], "heart_rate": [170] * 900, "cadence": cad[:900]})
+    if w["hr"] is not None:
+        fails.append(f"(a) a 15-minute run holds no 20-minute window: {w}")
+    tp = list(range(0, 1260)) + list(range(1320, 2400))  # a one-minute stop inside 39 minutes of running
+    w = S.best_hr_window({"time": tp, "heart_rate": [170] * len(tp), "cadence": [88] * len(tp)})
+    if w["hr"] != 170.0 or w["span_s"] > 2340:
+        fails.append(f"(a) a one-minute stop is not running time and still leaves a window: {w}")
+    tp = list(range(0, 900)) + list(range(1500, 2400))   # 15 min, a 10-minute stop, 15 min
+    w = S.best_hr_window({"time": tp, "heart_rate": [170] * 1800, "cadence": [88] * 1800})
+    if w["hr"] is not None:
+        fails.append(f"(a) a 10-minute stop breaks the effort: no 20-minute window should read: {w}")
+
+    def mkdb(windows, with_table=True, interval_id=None, stale_id=None):
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(
+            "CREATE TABLE activities(id INTEGER PRIMARY KEY, date_time TEXT, date TEXT, sport TEXT, distance REAL, "
+            "duration REAL, elapsed_time REAL, hr_avg INTEGER, hr_max INTEGER, trimp REAL, training_effect REAL, raw TEXT);"
+            "CREATE TABLE structcache(activity_id INTEGER PRIMARY KEY, structure TEXT, cached_at TEXT);"
+            "CREATE TABLE ignored_activities(id INTEGER PRIMARY KEY, reason TEXT, created_at TEXT);")
+        if with_table:
+            mem.execute("CREATE TABLE hrwindow(activity_id INTEGER PRIMARY KEY, data TEXT, cached_at TEXT)")
+        for i, (d, h) in enumerate(windows, start=1):
+            # 40-minute runs whose whole-run average (150) sits under the 85 % floor: only a window can qualify
+            mem.execute("INSERT INTO activities(id,date_time,date,sport,distance,duration,hr_avg,hr_max,raw) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", (i, d + "T18:00", d, S.RUNNING_SPORT, 9.0, 2400, 150, 190, "{}"))
+            if with_table:
+                v = S.HRWIN_VERSION - 1 if i == stale_id else S.HRWIN_VERSION
+                mem.execute("INSERT INTO hrwindow VALUES(?,?,?)",
+                            (i, _j.dumps({"v": v, "hr": h, "span_s": 2400, "locked_s": 0}), "x"))
+            if i == interval_id:
+                mem.execute("INSERT INTO structcache VALUES(?,?,?)",
+                            (i, _j.dumps({"v": S.STRUCT_VERSION, "ok": True, "kind": "interval"}), "x"))
+        mem.commit(); return mem
+    today = _date(2026, 11, 15)
+    runs = [("2026-11-01", 170.0), ("2026-10-20", 168.0), ("2026-10-05", 172.0), ("2026-09-20", 180.0)]
+    db = mkdb(runs, interval_id=4)
+    info = S.derive_lthr(db, today=today)
+    want = round(S._pctile([170.0, 168.0, 172.0], S.LTHR_PCTL))
+    if info.get("method") != "stream" or info.get("lthr") != want or info.get("n_stream") != 3:
+        fails.append(f"(b) want the stream read {want} over 3 windows (the interval day left out): "
+                     f"method {info.get('method')} lthr {info.get('lthr')} n_stream {info.get('n_stream')}")
+    if info.get("confidence") != "moderate":
+        fails.append(f"(b) three windows read moderate, got {info.get('confidence')}")
+    db.close()
+    db = mkdb(runs[:3], stale_id=3)
+    info = S.derive_lthr(db, today=today)
+    if info.get("method") == "stream" or info.get("n_stream") != 2:
+        fails.append(f"(b) a window from an older cache version must not count: {info.get('method')} / {info.get('n_stream')}")
+    db.close()
+    db = mkdb(runs[:3], with_table=False)
+    try:
+        info = S.derive_lthr(db, today=today)
+        if info.get("method") == "stream":
+            fails.append("(b) no hrwindow table should fall back to the whole-run read")
+    except Exception as e:
+        fails.append(f"(b) no hrwindow table raised {type(e).__name__}: {e}")
+    db.close()
+    return _st("det", "lthr-streams",
+               "SH-54 — LTHR from the best 20-minute HR window of continuous efforts of 30 minutes or more, "
+               "cadence lock dropped, interval days left out; the whole-run read is the fallback",
+               passed=not fails,
+               expect="window 170 / lock dropped to 145 / none under 20 min / pause not counted; stream read "
+                      "over 3 windows, interval and stale windows out, fallback without the table",
+               got={"violations": fails or "none"})
+
+
+def _stc_race_blocks():
+    """Race blocks: the 20 weeks before each race, side by side. Locks: (a) pick_past_races keeps the
+    newest 4, or the newest 3 plus an older PB, and all of them when there are fewer; (b) a block's
+    week n is the 7 days ending n weeks before race day, so the race itself sits in no week; (c) the
+    aerobic test is the efficiency card's own (_aerobic_ceiling and EFFICIENCY_MIN_KM), feeding
+    easy_hr / easy_pace / ef / easy_share, while km / trimp / longest count every run; (d) on the
+    current block a week holding today is 'partial' and adds the plan's remaining sessions, a later
+    week is 'planned' from the plan alone, the race session is left out, and a future week with no
+    plan is None; (e) labels disambiguate a shared year, the current block reads '<year> · now';
+    (f) no race at all → ok False; (g) /api/race-blocks is PRIVATE-ONLY (READONLY → 403)."""
+    import sqlite3 as _sq, json as _j
+    from datetime import date as _date
+    fails = []
+    # (a) the pick rule, pure
+    rs = lambda *pairs: [{"date": d, "seconds": s} for d, s in pairs]
+    p, pb = S.pick_past_races(rs(("2020-01-01", 100), ("2021-01-01", 200), ("2022-01-01", 300),
+                                 ("2023-01-01", 400), ("2024-01-01", 500)))
+    if [r["date"][:4] for r in p] != ["2020", "2022", "2023", "2024"] or pb["date"] != "2020-01-01":
+        fails.append(f"(a) older PB: picked {[r['date'] for r in p]} — want the newest 3 plus the 2020 PB")
+    p, pb = S.pick_past_races(rs(("2020-01-01", 900), ("2021-01-01", 200), ("2022-01-01", 300),
+                                 ("2023-01-01", 400), ("2024-01-01", 500)))
+    if [r["date"][:4] for r in p] != ["2021", "2022", "2023", "2024"] or pb["date"] != "2021-01-01":
+        fails.append(f"(a) PB among the newest: picked {[r['date'] for r in p]} — want the newest 4")
+    p, pb = S.pick_past_races(rs(("2023-01-01", 400), ("2024-01-01", 400)))
+    if len(p) != 2 or pb["date"] != "2023-01-01":
+        fails.append(f"(a) two races / a tie: picked {len(p)}, PB {pb and pb['date']} — want both, the earlier as PB")
+    if S.pick_past_races([]) != ([], None):
+        fails.append("(a) no races should pick nothing")
+
+    def mkdb(objective=("marathon", "2026-12-06"), races=True):
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(
+            "CREATE TABLE activities(id INTEGER PRIMARY KEY, date_time TEXT, date TEXT, sport TEXT, "
+            "distance REAL, duration REAL, elapsed_time REAL, hr_avg INTEGER, hr_max INTEGER, trimp REAL, "
+            "training_effect REAL, raw TEXT);"
+            "CREATE TABLE shape_snapshots(snapshot_date TEXT PRIMARY KEY, captured_at TEXT, effective_vo2max REAL, "
+            "effective_vo2max_progress REAL, fitness REAL, fatigue REAL, performance REAL, fitness_pct REAL, "
+            "acwr REAL, marathon_shape REAL, hrv_baseline REAL, monotony REAL, training_strain REAL, raw TEXT);"
+            "CREATE TABLE health_markers(marker TEXT, date TEXT, value REAL, source TEXT, note TEXT, PRIMARY KEY(marker,date));"
+            "CREATE TABLE ignored_activities(id INTEGER PRIMARY KEY, reason TEXT, created_at TEXT);"
+            "CREATE TABLE objectives(id INTEGER PRIMARY KEY, type TEXT, label TEXT, date TEXT, target TEXT, "
+            "priority TEXT, status TEXT, created_at TEXT, removed_at TEXT, outcome TEXT);"
+            "CREATE TABLE plans(id INTEGER PRIMARY KEY, created_at TEXT, for_date TEXT, inputs TEXT, plan TEXT);")
+        if objective:
+            mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) "
+                        "VALUES(?,?,?,?,?,?,?)", (objective[0], "Fixture Race", objective[1], "finish", "A",
+                                                  "upcoming", "2026-01-01"))
+        plan = {"phases": [], "taper": {"weeks": [{"sessions": [
+            {"date": "2026-11-15", "kind": "easy", "km": 9.0, "trimp": 45.0},   # today, already run: the run counts, not this
+            {"date": "2026-11-17", "kind": "easy", "km": 10.0, "trimp": 60.0},
+            {"date": "2026-11-24", "kind": "long", "km": 12.0, "trimp": 70.0},
+            {"date": "2026-12-06", "kind": "race", "km": 42.2, "trimp": 400.0, "race": True}]}]}}
+        mem.execute("INSERT INTO plans(created_at,for_date,inputs,plan) VALUES(?,?,?,?)",
+                    ("2026-11-15T06:00", "2026-11-15", "{}", _j.dumps(plan)))
+        mem.executescript(S.RUN_METRICS_VIEW)
+        return mem
+    def add(mem, d, km, hr, dur, trimp, temp=None, race_s=None):
+        i = (mem.execute("SELECT COALESCE(MAX(id),0)+1 FROM activities").fetchone()[0])
+        raw = {} if temp is None else {"temperature": temp}
+        if race_s:
+            raw["race_result"] = {"date": d, "official_distance": km, "official_time": race_s,
+                                  "name": f"Fixture Marathon {d[:4]}", "status": "completed"}
+        mem.execute("INSERT INTO activities(id,date_time,date,sport,distance,duration,elapsed_time,hr_avg,hr_max,"
+                    "trimp,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (i, d + "T09:00", d, S.RUNNING_SPORT, km, dur, dur, hr, 185, trimp, _j.dumps(raw)))
+
+    mem = mkdb()
+    for d, s in (("2022-10-02", 13800), ("2023-10-01", 15000), ("2024-10-06", 14700),
+                 ("2025-04-06", 15600), ("2025-10-05", 14400)):
+        add(mem, d, 42.2, 160, s, 400, race_s=s)
+    mem.commit()
+    z2 = S._aerobic_ceiling(mem)            # the zones as the read will see them (HRmax set by the races)
+    if not z2:
+        fails.append("fixture: no aerobic ceiling — the races should give the zones an HRmax")
+        z2 = 140
+    easy, hard = z2 - 5, z2 + 20
+    # the last past block's final two weeks (race 2025-10-05: week 1 = 28 Sep – 4 Oct)
+    add(mem, "2025-10-04", 8.0, easy, 2880, 50, temp=10)      # race eve → week 1
+    add(mem, "2025-09-28", 6.0, easy, 2160, 30, temp=20)      # week 1's first day
+    add(mem, "2025-09-27", 10.0, hard, 4500, 90)              # week 2's last day, not aerobic (75 min: no LTHR effort)
+    add(mem, "2025-09-29", 3.0, easy, 1080, 10)               # under the km floor: counted, not aerobic
+    # the current block (race 2026-12-06, today 2026-11-15: week 3 starts today)
+    add(mem, "2026-11-10", 10.0, easy, 3600, 50)              # week 4, done
+    add(mem, "2026-11-15", 8.0, easy, 2880, 40)               # today, week 3
+    mem.commit()
+    R = S.race_blocks(mem, today=_date(2026, 11, 15))
+    bl = R.get("blocks") or []
+    if R.get("z2_top") != z2:
+        fails.append(f"fixture: the read's ceiling {R.get('z2_top')} moved from {z2} — the added runs changed the zones")
+    if not R.get("ok") or len(bl) != 5:
+        fails.append(f"(a) want 4 past blocks + the current one, got ok={R.get('ok')} n={len(bl)}")
+    else:
+        if [b["label"] for b in bl] != ["2022", "2024", "Apr 2025", "Oct 2025", "2026 · now"]:
+            fails.append(f"(e) labels off: {[b['label'] for b in bl]}")
+        if [b["pb"] for b in bl] != [True, False, False, False, False]:
+            fails.append(f"(a) PB flag off: {[b['pb'] for b in bl]} — the 2022 race is the fastest")
+        if bl[0]["name"] != "Fixture Marathon 2022" or bl[0]["seconds"] != 13800:
+            fails.append(f"race identity off: {bl[0]['name']} / {bl[0]['seconds']}")
+        last = bl[3]["weeks"]
+        w1, w2 = last[19], last[18]
+        if not w1 or w1["start"] != "2025-09-28" or w1["end"] != "2025-10-04":
+            fails.append(f"(b) week 1 window off: {w1 and (w1['start'], w1['end'])} — want 28 Sep – 4 Oct")
+        else:
+            if (w1["km"], w1["runs"], w1["longest"], w1["trimp"]) != (17.0, 3, 8.0, 90):
+                fails.append(f"(b/c) week 1 totals off: km {w1['km']} runs {w1['runs']} longest {w1['longest']} "
+                             f"trimp {w1['trimp']} — want 17.0 / 3 / 8.0 / 90 (race day left out)")
+            if w1["easy_n"] != 2 or w1["easy_pace"] != 360 or w1["easy_hr"] != float(easy):
+                fails.append(f"(c) week 1 aerobic read off: n {w1['easy_n']} pace {w1['easy_pace']} hr {w1['easy_hr']}")
+            want_ef = round(14.0 * 1000 / (84.0 * easy), 3)
+            if w1["ef"] != want_ef:
+                fails.append(f"(c) week 1 efficiency {w1['ef']} — want {want_ef} (metres per heartbeat)")
+            if w1["easy_share"] != round(5040 / 6120 * 100, 1):
+                fails.append(f"(c) week 1 easy share {w1['easy_share']} — want the aerobic runs' share of run time")
+            if w1["temp"] != 14.3:
+                fails.append(f"week 1 temperature {w1['temp']} — want the time-weighted 14.3")
+        if not w2 or w2["easy_n"] != 0 or w2["easy_hr"] is not None or w2["easy_share"] != 0.0:
+            fails.append(f"(c) week 2 holds only a hard run: {w2 and (w2['easy_n'], w2['easy_hr'], w2['easy_share'])}")
+        cur = bl[4]
+        if not cur["is_current"] or cur["race_date"] != "2026-12-06":
+            fails.append(f"current block identity off: {cur['label']} / {cur['race_date']}")
+        cw = cur["weeks"]
+        w4, w3, cw2, cw1 = cw[16], cw[17], cw[18], cw[19]
+        if not w4 or w4["state"] != "done" or w4["km"] != 10.0:
+            fails.append(f"(d) week 4 should be done with 10 km: {w4}")
+        if not w3 or w3["state"] != "partial" or (w3["km"], w3["trimp"], w3["longest"], w3["runs"]) != (18.0, 100, 10.0, 2):
+            fails.append(f"(d) week 3 (today) should be partial, 8 km run + 10 km planned: {w3}")
+        elif w3["easy_n"] != 1:
+            fails.append(f"(d) a planned session must never count as an aerobic run: easy_n {w3['easy_n']}")
+        if not cw2 or cw2["state"] != "planned" or cw2["km"] != 12.0 or cw2["easy_hr"] is not None or cw2["ctl"] is None:
+            fails.append(f"(d) week 2 should be the plan's 12 km with fitness rolled through it: {cw2}")
+        if cw1 is not None:
+            fails.append(f"(d) race week holds only the race session, so it should be None: {cw1}")
+    mem.close()
+    # (f) nothing to compare
+    bare = mkdb(objective=None)
+    R2 = S.race_blocks(bare, today=_date(2026, 11, 15))
+    if R2.get("ok") is not False or R2.get("blocks"):
+        fails.append(f"(f) no race and no objective should answer ok False: {R2.get('ok')}")
+    bare.close()
+    # (g) the route is private-only, and serves the read on the private box
+    pop = mkdb()
+    add(pop, "2025-10-05", 42.2, 160, 14400, 400, race_s=14400)
+    pop.commit()
+    real_getdb, saved_ro = S.get_db, S.READONLY
+    c = S.app.test_client()
+    try:
+        S.get_db = lambda: pop
+        r = c.get("/api/race-blocks")
+        if r.status_code != 200 or not (r.get_json() or {}).get("ok"):
+            fails.append(f"(g) private route answered {r.status_code}")
+        S.READONLY = True
+        r = c.get("/api/race-blocks")
+        if r.status_code != 403:
+            fails.append(f"(g) READONLY answered {r.status_code} — race blocks are private")
+    finally:
+        S.get_db, S.READONLY = real_getdb, saved_ro
+        pop.close()
+    return _st("det", "race-blocks",
+               "race blocks: newest 4 past races or newest 3 + an older PB; week n = the 7 days ending n weeks "
+               "before race day (race left out); aerobic lines on the efficiency card's own test; the current "
+               "block's partial and planned weeks from the plan (today's session only until a run lands); private-only route",
+               passed=not fails,
+               expect="pick rule exact; week 1 = 17 km / 3 runs / 2 aerobic; current week 3 partial 18 km, week 2 "
+                      "planned 12 km; ok False with no race; 403 on the public box",
+               got={"violations": fails or "none"})
+
+
 def _stc_durability_builds():
     """SH-94 — durability_builds: the build-vs-build read behind the durability card's chart/table.
     Hand-computed fixture: three past marathon races (two sharing 2024 → 'Sep 2024'/'Dec 2024' labels,
@@ -18160,14 +18424,14 @@ def _stc_durability_builds():
     itself always stays with its own build; (b) the race run is flagged and kept OUT of fit and bands
     (slope/bands are exact — including the race would move both); (c) fit only at n ≥ 4 with a positive
     slope, horizon = (5 − intercept)/slope rounded to the km; (d) extrapolated past longest + 3 km;
-    (e) PB pick; (f) no objectives table (or no upcoming A) → 'Last 20 weeks' fallback. In-memory."""
+    (e) the past builds are past_race_picks' (newest 4, or newest 3 + an older PB); (f) no objectives table (or no upcoming A) → 'Last 20 weeks' fallback. In-memory."""
     import sqlite3 as _sq, json as _j
     from datetime import date as _date
     def mkdb(with_objectives=True, rows=None):
         mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
         mem.executescript(
             "CREATE TABLE activities(id INTEGER PRIMARY KEY, date_time TEXT, date TEXT, sport TEXT, "
-            "distance REAL, duration REAL, hr_avg INTEGER, hr_max INTEGER, trimp REAL, training_effect REAL, raw TEXT);"
+            "distance REAL, duration REAL, elapsed_time REAL, hr_avg INTEGER, hr_max INTEGER, trimp REAL, training_effect REAL, raw TEXT);"
             "CREATE TABLE shape_snapshots(snapshot_date TEXT PRIMARY KEY, captured_at TEXT, effective_vo2max REAL, "
             "effective_vo2max_progress REAL, fitness REAL, fatigue REAL, performance REAL, fitness_pct REAL, "
             "acwr REAL, marathon_shape REAL, hrv_baseline REAL, monotony REAL, training_strain REAL, raw TEXT);"
@@ -18192,7 +18456,8 @@ def _stc_durability_builds():
                 ("2026-08-01", 18.0, -2.0, 6480, 0), ("2026-09-01", 19.0, -1.0, 6840, 0),
                 ("2026-10-01", 20.0, 0.0, 7200, 0), ("2026-11-01", 21.0, 1.0, 7560, 0),      # current build
                 ("2024-10-20", 21.1, 6.0, 6000, 1),         # a half raced inside the Dec-2024 build: race effort, not a long run
-                ("2023-11-01", 20.0, 3.0, 7200, 0), ("2023-12-03", 42.2, 8.0, 15500, 1)]   # a 4th past build: over the cap
+                ("2023-11-01", 20.0, 3.0, 7200, 0), ("2023-12-03", 42.2, 8.0, 15500, 1),   # not among the picked builds
+                ("2022-10-02", 42.2, 7.0, 13000, 1)]   # the PB, older than the newest 3: picked in 2023's place
         for i, (d, km, dec, dur, race) in enumerate(rows, start=1):
             raw = {"aerobic_decoupling_pace": dec}
             if race:
@@ -18225,13 +18490,16 @@ def _stc_durability_builds():
     if cur["race_pct"] is not None:
         fails.append(f"current race_pct={cur['race_pct']} — the race has not been run")
 
-    if [b["label"] for b in past] != ["Sep 2024", "Dec 2024", "2025"]:
-        fails.append(f"past labels off: {[b['label'] for b in past]} — two 2024 races must disambiguate "
-                     f"to 'Sep 2024'/'Dec 2024', oldest first")
-    sep, dec, y25 = past
-    # (e) PB = the fastest finish: Dec 2024's 14000 s beats 14400 / 15000
-    if not dec["pb"] or sep["pb"] or y25["pb"]:
-        fails.append(f"PB pick off: Sep={sep['pb']} Dec={dec['pb']} 2025={y25['pb']} — Dec 2024 is fastest")
+    if [b["label"] for b in past] != ["2022", "Sep 2024", "Dec 2024", "2025"]:
+        fails.append(f"past labels off: {[b['label'] for b in past]} — want the newest 3 plus the older PB, "
+                     f"two 2024 races disambiguated to 'Sep 2024'/'Dec 2024', oldest first")
+    if len(past) != 4:
+        past = (past + [{"pb": None, "runs": [], "label": "?"}] * 4)[:4]
+    y22, sep, dec, y25 = past
+    # (e) the pick is the race blocks card's (past_race_picks): the 2022 race, fastest of all, is the PB
+    # and comes in although it is older than the newest 4; the 2023 race gives way to it
+    if not y22["pb"] or sep["pb"] or dec["pb"] or y25["pb"]:
+        fails.append(f"PB pick off: {[b['pb'] for b in past]} — the 2022 race is the fastest")
     # (a) the overlap run (2024-08-20) sits in both the Sep-2024 and Dec-2024 windows → the LATER race
     if any(r["date"] == "2024-08-20" for r in sep["runs"]):
         fails.append("the overlap run landed in Sep 2024 — a run in two windows belongs to the later race")
@@ -18271,15 +18539,15 @@ def _stc_durability_builds():
     if not B2["current"]["is_current"] or B2["current"]["label"] != "Last 20 weeks" \
             or B2["current"]["race_date"] is not None:
         fails.append(f"no-objective fallback off: {B2['current']['label']} / {B2['current']['race_date']}")
-    if len(B2["past"]) != 3:                        # longest race distance present still groups the past builds
+    if len(B2["past"]) != 4:                        # the longest distance raced still groups the past builds
         fails.append(f"fallback past builds off: {len(B2['past'])} — the longest race distance should rule")
     # (g) the half marathon raced inside Dec 2024 is flagged race and stays out of fit and bands, while
-    # race_pct stays the build's OWN race (11.0); the 2023 marathon is the 4th past build and is dropped
+    # race_pct stays the build's OWN race (11.0); the 2023 marathon gives way to the older PB
     half = [r for r in dec["runs"] if r["km"] == 21.1]
     if len(half) != 1 or half[0]["race"] is not True:
         fails.append(f"the half marathon inside Dec 2024 should be flagged race: {half}")
-    if any(r["date"].startswith("2023") for b in past for r in b["runs"]) or len(past) != 3:
-        fails.append(f"past builds should be capped at the newest 3: {[b['label'] for b in past]}")
+    if any(r["date"].startswith("2023") for b in past for r in b["runs"]):
+        fails.append(f"the 2023 build should give way to the older PB: {[b['label'] for b in past]}")
     # (h) a build whose fit crosses 5 % below the 18 km floor reports that horizon (the card says "before 18 km");
     # two past builds tied on finish time must not raise (the PB pick compares durations only)
     low = mkdb(rows=[("2024-12-01", 42.2, 10.0, 14000, 1), ("2025-12-07", 42.2, 11.0, 14000, 1),
@@ -18299,11 +18567,12 @@ def _stc_durability_builds():
     return _st("det", "durability-builds",
                "SH-94 build-vs-build durability read: 140-day windows ending on race day; overlap → later "
                "race, but a race run stays with its own build and out of fit/bands; fit n≥4 + positive slope; "
-               "5 % horizon rounded to the km, extrapolated past longest + 3 km; PB = fastest finish; "
+               "5 % horizon rounded to the km, extrapolated past longest + 3 km; past builds = the race blocks pick "
+               "(newest 4, or newest 3 + an older PB); "
                "no upcoming A objective → 'Last 20 weeks'",
                passed=not fails,
                expect="current 25 km extrapolated; Dec 2024 slope 0.5/intercept −7/horizon 24/PB; Sep 2024 "
-                      "no fit; overlap run to the later race; labels Sep/Dec 2024; fallback 'Last 20 weeks'",
+                      "no fit; overlap run to the later race; labels 2022 (PB)/Sep/Dec 2024/2025; fallback 'Last 20 weeks'",
                got={"failures": fails or "none"})
 
 
@@ -28350,7 +28619,7 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_seed_anchor(), lambda: _stc_seed_resync(),
                  lambda: _stc_today_actual(),
                  lambda: _stc_frequency_met(),
-                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_race_tags(), lambda: _stc_max_runs(), lambda: _stc_worked_example(),
+                 lambda: _stc_run_metrics(), lambda: _stc_durability(), lambda: _stc_decoupling_units(), lambda: _stc_durability_api(), lambda: _stc_durability_builds(), lambda: _stc_race_blocks(), lambda: _stc_lthr_streams(), lambda: _stc_race_tags(), lambda: _stc_max_runs(), lambda: _stc_worked_example(),
                  lambda: _stc_diff_load_fingerprint(), lambda: _stc_cross_phase_freeze(),
                  lambda: _stc_cross_phase_freeze_integration(),
                  lambda: _stc_feasibility_floor(),

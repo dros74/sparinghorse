@@ -601,13 +601,18 @@ low-confidence).
 
   None of this touches the plan numbers — it only grades what you already ran.
 
-**Where the LTHR comes from.** It is estimated from runs you already did — no field test. For a continuous
-hard effort (a race, or a tempo with little warm-up/cool-down) the whole-run average HR ≈ LTHR; the app pools
-your sustained hard efforts (20–70 min at ≥ 85 % robust HRmax) and takes a spike-resistant high percentile,
-with a **confidence** flag that decays as the data ages (LTHR drifts up as fitness returns). With too little
-data it falls back to a %HRmax estimate, flagged *provisional*. Known limitation: for *structured* tempos the
-warm-up/cool-down dilute the whole-run average, so this method **understates** LTHR, which is why the easy
-ceiling is pinned to the conservative (lower) Friel boundary, never a looser one. A field-tested LTHR can be
+**Where the LTHR comes from.** It is estimated from runs you already did — no field test. For each recent
+run of 30 minutes or more, the app reads the **best 20 minutes of heart rate** from the run's recorded
+stream (Friel's field test reads the last 20 minutes of a 30-minute effort). Stretches where a wrist sensor
+has locked onto your step rate (heart rate within 4 beats of your steps per minute for a minute or more) are
+taken out first, because a locked trace measures your cadence, not your heart. Interval and strides days are
+left out: their best window mixes reps and recoveries. From the windows at 85 % of your robust HRmax or above,
+the app takes a spike-resistant high percentile, with a **confidence** flag (LTHR drifts up as fitness
+returns, so only the last 120 days count). The windows are read at each sync, a few runs at a time, from
+streams the app already fetches. Until three recent runs have one, the older read stands in: the whole-run
+average of your sustained hard efforts (20–70 min), which **understates** LTHR when a warm-up and cool-down
+dilute it. With too little data either way, a %HRmax estimate stands in, flagged *provisional*. The easy
+ceiling stays pinned to the conservative (lower) Friel boundary, never a looser one. A field-tested LTHR can be
 entered under **Settings → Manual LTHR** ([§14](#14-settings-and-secrets)); the 30-minute protocol is there
 too, and the app only suggests the test when every readiness clearance holds.
 
@@ -664,6 +669,35 @@ corrects for nothing, because the size of that correction is not settled on one 
 
 Efficiency is **measure-first**: shown and trended, governing no part of the plan. HR-derived, so
 the card is **private-only**.
+
+### Race blocks
+Between Weekly running volume and Plan drift, this card lines up the **20 weeks before each race** on race
+day: week 20 on the left, race week on the right. The race itself sits in no week, so race week is the
+seven days before it. Your current block, the one leading to your upcoming A race, is the accent line.
+Beside it sit your past races at the same distance: the **four most recent**, or the three most recent plus
+your **personal best** when that race is older than them. A runner with fewer past races sees all of them;
+with none, the card shows the current block alone.
+
+Pick one variable at a time:
+
+- **Weekly volume**, **training load** (the week's running TRIMP) and **longest run** count every run.
+- **Fitness (CTL)** is the same 42-day load model as the Fitness & fatigue chart, read on each week's last day.
+- **Easy-run heart rate**, **easy-run pace** and **easy-run efficiency** (metres per heartbeat) use only the
+  week's aerobic runs: average HR at or below the top of Z2 and 4 km or more, the Aerobic efficiency
+  card's own test. **Share of easy running** is the part of the week's running time spent in those runs.
+- **Temperature** is context: it explains pace and heart rate, and is not something you train.
+
+Pick a race in the row above the chart to bring its line forward and fade the others; pick it again to see
+all of them evenly. **3-week average** smooths the weekly spikes. Hover the chart for every race's value in
+that week, or open **Show the numbers** for the table. In the current block, the weeks still to run are
+dashed and come from the plan: distance, load, longest run and fitness only, never the heart-rate lines.
+
+The Durability card's build comparison uses the same past races, so the two cards always agree on which
+races you are compared against and which one is your personal best.
+
+Older blocks are judged on today's heart-rate zones, and heart-rate devices change over the years, so read
+the heart-rate lines across years loosely. The card is **private-only**: it carries race results and
+heart-rate data.
 
 ### Latest running activity + route map
 The most recent **running** activity (trail and treadmill count), with a per-point trace (pace / HR / cadence
@@ -1140,8 +1174,9 @@ API keys and tokens are **never** included in either file — they live in a sep
   (a medical hold or a recent stop-symptom) and lifted once the 56-day window is clean. No manual
   override, and no adherence bookkeeping.
 - **LTHR** — Lactate-Threshold Heart Rate. The HR you can hold at the aerobic/anaerobic turnpoint; anchors the
-  HR zones and the effort monitor (Friel's run zones are all %LTHR). Derived from your sustained hard efforts,
-  with a confidence flag; a %HRmax estimate stands in (provisional) until there's enough data.
+  HR zones and the effort monitor (Friel's run zones are all %LTHR). Derived from the best 20 minutes of heart
+  rate in your recent continuous efforts, with a confidence flag; a %HRmax estimate stands in (provisional)
+  until there's enough data.
 - **HR zones (Z1–Z5)** — Friel's %LTHR run grid (Z1 < 0.85 … Z5 ≥ 1.00 · LTHR), shown as the activity-chart
   band and used by the effort monitor. Falls back to a %HRmax grid when LTHR isn't yet confident.
 - **Pace↔HR coherence** — a diagnostic that checks whether your prescribed easy *pace* and your easy *HR*
