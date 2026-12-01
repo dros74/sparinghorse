@@ -74,7 +74,8 @@ everything.
   why this session. The installed app starts there. The dashboard opens with today's readiness, then the
   plan, with the analytics collapsed until opened (remembered per device).
 - **Reads of your running.** The latest run with stats, a per-point trace (pace, HR, cadence,
-  elevation), an HR-zone band and a route map. A read-back line names what the recorded run was: reps,
+  elevation), an HR-zone band and a route map. The hub can read a separate shape-only latest-run
+  feed with no coordinates or start/end markers. A read-back line names what the recorded run was: reps,
   strides, a progression. A run browser (`/runs`) opens any past run the same way. A durability tracker
   follows long-run decoupling, an efficiency chart plots speed per heartbeat, and a zones table shows
   your current pace windows and HR bands.

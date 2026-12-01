@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > outputs may change between releases as the model matures. Versions are checkpoints on a moving
 > target, not a stable API.
 
+## [0.103.0] - 2026-12-01
+
+### Added
+
+- **A shape-only latest-run feed for the hub.** `GET /api/activity/latest/shape` returns the newest
+  run's GPS trace as normalized points in a small SVG viewBox. It carries no coordinates, bounds, timestamps,
+  activity ID or start/end markers; the coordinate-bearing workout map remains private. The private sync warms
+  the latest activity's profile cache after new or changed runs arrive, so the tokenless public container can
+  serve the outline without fetching from Runalyze or writing to its database.
+
 ## [0.102.0] - 2026-11-29
 
 ### Changed

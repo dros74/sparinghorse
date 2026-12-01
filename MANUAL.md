@@ -701,9 +701,11 @@ heart-rate data.
 
 ### Latest running activity + route map
 The most recent **running** activity (trail and treadmill count), with a per-point trace (pace / HR / cadence
-/ elevation) and a route map. The **map is private-only** (location privacy). If the most recent activity is
-a non-run, a private note tells you so. The card sits under Today's readiness and above the plan; on a
-phone the Today tab reads readiness, the latest run, then the load cards.
+/ elevation) and a route map. The **map is private-only** (location privacy). The hub uses a separate
+shape-only feed (`/api/activity/latest/shape`) whose normalized SVG points contain no coordinates, bounds,
+activity ID or start/end markers. If the most recent activity is a non-run, a private note tells you so. The
+card sits under Today's readiness and above the plan; on a phone the Today tab reads readiness, the latest run,
+then the load cards.
 
 **Read back** — under the metrics, the app narrates what the recorded pace profile *says you did*, in the
 plan's own vocabulary: `Intervals — 12min wu @5:50 · 3× 3–4min @5:05–5:15 w/ 60–90s floats · 15min cd @6:30`,

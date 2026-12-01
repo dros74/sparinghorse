@@ -1011,6 +1011,56 @@ def _stc_map_privacy(db):
                got={"violations": fail or "none"})
 
 
+def _stc_route_shape(db):
+    """The public hub gets the latest route's normalized outline, never its geography. Exercise the
+    projection, sync warming and the real READONLY route with a synthetic activity and cached path."""
+    fail = []
+    path = [[49.0, 6.0], [49.001, 6.001], [49.002, 6.0]]
+    shape = S._route_shape(path)
+    if len(shape) != len(path):
+        fail.append("normalized shape dropped points")
+    elif any(not (7 <= x <= 213 and 7 <= y <= 83) for x, y in shape):
+        fail.append("normalized shape escaped its SVG padding")
+    if S._route_shape([[49.0, 6.0], [49.0, 6.0]]):
+        fail.append("a one-place path produced a shape")
+    db.execute("INSERT OR REPLACE INTO activities (id, date_time, date, sport, raw) VALUES (?,?,?,?,?)",
+               (-3, "2099-01-02T12:00:00", "2099-01-02", "Running",
+                S.json.dumps({"id": -3, "sport": "Running", "distance": 5, "duration": 1500})))
+    db.execute("INSERT OR REPLACE INTO trackcache (activity_id, profile, cached_at) VALUES (?,?,?)",
+               (-3, S.json.dumps({"v": S.PROFILE_VERSION, "dist": [0, 5], "path": path,
+                                "has_gps": True}), S._now_iso()))
+    db.commit()
+    original = S._profile_cached
+    calls = []
+    try:
+        S._profile_cached = lambda _db, aid: (calls.append(aid) or ({"path": []}, None))
+        warmed = S._warm_latest_profile(db)
+    finally:
+        S._profile_cached = original
+    if not warmed or calls != [-3]:
+        fail.append(f"sync warming read {calls}, expected the latest run")
+    saved = S.READONLY
+    try:
+        S.READONLY = True
+        response = S.app.test_client().get("/api/activity/latest/shape")
+    finally:
+        S.READONLY = saved
+    payload = response.get_json() or {}
+    if response.status_code != 200 or set(payload) != {"has_gps", "shape"}:
+        fail.append(f"public shape response was {response.status_code} with keys {sorted(payload)}")
+    if not payload.get("has_gps") or payload.get("shape") != shape:
+        fail.append("public shape did not serve the latest normalized path")
+    if S._private_only_path("/api/activity/latest/shape"):
+        fail.append("the normalized shape feed was withheld from the public container")
+    db.execute("DELETE FROM trackcache WHERE activity_id=?", (-3,))
+    db.execute("DELETE FROM activities WHERE id=?", (-3,))
+    db.commit()
+    return _st("det", "route-shape",
+               "latest-run public shape: normalized SVG points only, sync warms the cache, READONLY serves no geo",
+               passed=not fail, expect="bounded shape · latest cache warmed · 200 with has_gps+shape only",
+               got={"violations": fail or "none"})
+
+
 def _stc_day_spacing():
     from datetime import date
     detail, bad = [], []
@@ -28573,7 +28623,7 @@ def run_server_selftest(db, categories=None):
 
 
 def _run_server_selftest(db, categories=None):
-    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_seed_moved_banner(), lambda: _stc_units_text_ranges(), lambda: _stc_raceday_render(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
+    scenarios = [lambda: _stc_clamp(), lambda: _stc_plan_header_escaped(), lambda: _stc_battery_hermetic(), lambda: _stc_map_privacy(db), lambda: _stc_route_shape(db), lambda: _stc_pwa(), lambda: _stc_mobile_nav(), lambda: _stc_readiness_contrast(), lambda: _stc_module_split(), lambda: _stc_music_graduated(), lambda: _stc_ci_cache(), lambda: _stc_image_completeness(), lambda: _stc_footer_chrome(), lambda: _stc_checkin_type_scale(), lambda: _stc_golden_plans(), lambda: _stc_clock_purity(), lambda: _stc_client_probe(), lambda: _stc_ui_dialogs(), lambda: _stc_axis_legibility(), lambda: _stc_keyboard_reach(), lambda: _stc_touch_targets(), lambda: _stc_pwa_polish(), lambda: _stc_acwr_agreement(), lambda: _stc_runs_browser(), lambda: _stc_music_curve(), lambda: _stc_music_segments(), lambda: _stc_music_pick(), lambda: _stc_music_climb(), lambda: _stc_music_lock_band(), lambda: _stc_music_sensor_bias(), lambda: _stc_music_list_choice(), lambda: _stc_music_page(), lambda: _stc_music_readback(), lambda: _stc_music_verdict(), lambda: _stc_fit_parse(), lambda: _stc_music_short_run_laps(), lambda: _stc_music_guide_laps(), lambda: _stc_music_gap_infer(), lambda: _stc_music_reps_read(), lambda: _stc_music_ramp(), lambda: _stc_music_ramp_land(), lambda: _stc_music_follow(), lambda: _stc_music_target_lift(), lambda: _stc_music_rotation(), lambda: _stc_music_press_retired(), lambda: _stc_zoned_instant(), lambda: _stc_seed_moved_banner(), lambda: _stc_units_text_ranges(), lambda: _stc_raceday_render(), lambda: _stc_music_disco(), lambda: _stc_day_spacing(), lambda: _stc_rest_streaks(),
                  lambda: _stc_rebase_anchor(), lambda: _stc_unplanned_log(), lambda: _stc_prescribed_restore(), lambda: _stc_log_phases(),
                  lambda: _stc_within_week(), lambda: _stc_lived_days_pinned(db), lambda: _stc_rd_double_count(), lambda: _stc_straddle_intent(), lambda: _stc_intent_bar(), lambda: _stc_week_role(), lambda: _stc_long_run_phase_cap(), lambda: _stc_forecast_decomposition(), lambda: _stc_efficiency(), lambda: _stc_readiness_provenance(),
                  lambda: _stc_straddle_long(), lambda: _stc_long_run_held(), lambda: _stc_week_mean_roll_invariant(), lambda: _stc_straddle_regen_day(), lambda: _stc_monday_load_same_plan(), lambda: _stc_chronic_ran_over(), lambda: _stc_straddle_race(), lambda: _stc_straddle_monday_lay(), lambda: _stc_lay_within_ceiling(), lambda: _stc_straddle_intent_anchor(), lambda: _stc_straddle_deload_invariant(), lambda: _stc_straddle_pull(), lambda: _stc_pulled_deload_replay(), lambda: _stc_seed_own_state(), lambda: _stc_chain_precision(), lambda: _stc_regen_follow_rounding(), lambda: _stc_phase_handover_windows(), lambda: _stc_day_share(), lambda: _stc_long_share_base(), lambda: _stc_session_step(),

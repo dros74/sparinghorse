@@ -4479,6 +4479,18 @@ def sync_health_metrics(db, backfill=False):
     return out
 
 
+def _warm_latest_profile(db):
+    """Cache the newest run's streams after a sync so the public, tokenless shape feed can read them."""
+    run, _ = latest_running_activity(db)
+    if not run:
+        return False
+    aid = json.loads(run["raw"]).get("id")
+    if aid is None:
+        return False
+    prof, err = _profile_cached(db, aid)
+    return prof is not None and err is None
+
+
 def run_sync(backfill=False):
     """Routine incremental pull (default) or a one-time full-history backfill. Backfill is
     needed whenever the local copy is partial — e.g. a fresh machine — because incremental
@@ -4486,6 +4498,12 @@ def run_sync(backfill=False):
     db = connect_db()
     try:
         act = sync_activities(db, backfill=backfill)
+        latest_profile = None
+        if act.get("added") or act.get("refreshed"):
+            try:                                # the public shape feed is best-effort, never a sync failure
+                latest_profile = _warm_latest_profile(db)
+            except Exception:
+                latest_profile = None
         shape = snapshot_shape(db)
         try:                                    # §SH137 — the page's heart-rate-gap flag; never fail the sync
             _note_health_gap(db, act, bool(shape.get("_withheld")))
@@ -4506,7 +4524,7 @@ def run_sync(backfill=False):
         set_meta(db, "last_sync", _now_iso())
         db.commit()
         return {"ok": True, "activities": act, "health": health, "structures": structures, "hrwindows": hrwindows,
-                "last_sync": get_meta(db, "last_sync"), "backfill": backfill}
+                "latest_profile": latest_profile, "last_sync": get_meta(db, "last_sync"), "backfill": backfill}
     finally:
         db.close()
 
@@ -10711,6 +10729,54 @@ def api_activity_latest():
     if payload is not None and cross and not READONLY:
         payload["cross_training"] = cross
     return jsonify(payload)
+
+
+def _route_shape(path, width=220, height=90, padding=7):
+    """Fit a GPS path into a small SVG viewBox. Only normalized points leave this helper: no absolute
+    coordinates, bounds, timestamps or start/end markers. Longitude is scaled at the mean latitude so
+    the outline keeps its real proportions; north stays up."""
+    pts = []
+    for p in path:
+        if not isinstance(p, (list, tuple)) or len(p) < 2:
+            continue
+        try:
+            lat, lon = float(p[0]), float(p[1])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(lat) and math.isfinite(lon):
+            pts.append((lat, lon))
+    if len({(round(lat, 7), round(lon, 7)) for lat, lon in pts}) < 2:
+        return []
+    mean_lat = math.radians(sum(lat for lat, _ in pts) / len(pts))
+    xy = [(lon * math.cos(mean_lat), -lat) for lat, lon in pts]
+    xs, ys = [p[0] for p in xy], [p[1] for p in xy]
+    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    spanx, spany = maxx - minx, maxy - miny
+    sx = (width - 2 * padding) / spanx if spanx else float("inf")
+    sy = (height - 2 * padding) / spany if spany else float("inf")
+    scale = min(sx, sy)
+    if not math.isfinite(scale) or scale <= 0:
+        return []
+    ox = (width - spanx * scale) / 2
+    oy = (height - spany * scale) / 2
+    return [[round((x - minx) * scale + ox, 1), round((y - miny) * scale + oy, 1)] for x, y in xy]
+
+
+@app.get("/api/activity/latest/shape")
+def api_activity_latest_shape():
+    """The newest run as normalized SVG points for the public hub. This deliberately exposes only the
+    route's shape; the coordinate-bearing map remains private. The tokenless public container reads the
+    profile cached by the private sync and never fetches or writes."""
+    db = get_db()
+    run, _ = latest_running_activity(db)
+    if not run:
+        return jsonify(has_gps=False, shape=[])
+    aid = json.loads(run["raw"]).get("id")
+    prof, err = _profile_cached(db, aid)
+    if prof is None:
+        return jsonify(error=str(err), has_gps=False, shape=[]), 502
+    shape = _route_shape(prof.get("path") or []) if prof.get("has_gps") else []
+    return jsonify(has_gps=bool(shape), shape=shape)
 
 
 PUBLIC_ACTIVITY_WINDOW_DAYS = 14   # §PV/S3 — how far back the public box serves a run by number
