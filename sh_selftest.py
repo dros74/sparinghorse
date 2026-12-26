@@ -12708,6 +12708,224 @@ def _stc_chain_recovery():
                got={"violations": fails or "none"})
 
 
+def _stc_chain_lived_race():
+    """§ROAD — the day after the FIRST race of a 2-marathon chain, the road keeps that race's segment.
+    `select_chain` sees today onward only, and the anchor is kept for the race still ahead, so before
+    §ROAD the race just run dropped out of the periodization: the next race was laid over the whole
+    runway from the anchor, the lived weeks were filed under ITS phases by date (one long Base holding
+    the first race's base, build and peak), and no recovery followed the race — the week after a
+    marathon was laid as a build week. Fixture: anchor 20 weeks back, the first marathon run yesterday
+    (a Sunday), the second 22 weeks out. The phases must still open with the first race's
+    base/build/peak/taper, its taper dated on that race; the week holding today must be the recovery's
+    first, easy only; the surfaced chain lists only the race ahead, with its projected fitness read
+    from ITS taper (the key shifts by the lived race); no phase holds two weeks with one number; and
+    the same road is laid while yesterday's race is not yet settled ('upcoming'). Revert tooth:
+    `select_chain` pinned to today (the road reduced to the races ahead) must fail the checks."""
+    import sqlite3 as _sq
+    today = S._monday(S.datetime.now().date())
+    anchor = today - S.timedelta(weeks=20)
+    race1 = today - S.timedelta(days=1)
+    race2 = today + S.timedelta(weeks=22) - S.timedelta(days=1)
+
+    def fixture(status1):
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(S.SCHEMA)
+        mem.execute("INSERT INTO shape_snapshots(snapshot_date,effective_vo2max,fitness,fatigue) VALUES(?,?,?,?)",
+                    ((today - S.timedelta(days=1)).isoformat(), 50.0, 45.0, 40.0))
+        for label, d, st in (("First Marathon", race1, status1), ("Second Marathon", race2, "upcoming")):
+            mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) "
+                        "VALUES(?,?,?,?,?,?,?)", ("marathon", label, d.isoformat(), "finish", "A", st, S._now_iso()))
+        S.set_meta(mem, "rebase_start", anchor.isoformat())
+        mem.commit()
+        return mem
+
+    def check(p, label):
+        f = []
+        if not p.get("ok") or p.get("mode") != "race":
+            return [f"{label}: plan not ok/race: ok={p.get('ok')} mode={p.get('mode')} err={p.get('error')}"]
+        phases = p.get("phases") or []
+        keys = [ph["key"] for ph in phases]
+        if keys[:4] != ["base", "build", "peak", "taper"] or str(phases[3].get("date"))[:10] != race1.isoformat():
+            f.append(f"{label}: the run race's segment is gone: {[(ph['key'], ph.get('date')) for ph in phases[:5]]}")
+        rp = next((ph for ph in phases if ph["key"] == "recovery1"), None)
+        if not rp or rp.get("after") != "First Marathon":
+            f.append(f"{label}: no recovery after the race just run: {keys}")
+        holder = [(k, w) for k in keys for w in (p.get(k) or {}).get("weeks", [])
+                  if w.get("start") == today.isoformat()]
+        if len(holder) != 1 or holder[0][0] != "recovery1" or holder[0][1].get("wk") != 1:
+            f.append(f"{label}: today's week is not the recovery's first: {[(k, w.get('wk')) for k, w in holder]}")
+        else:
+            hard = [s.get("kind") for s in holder[0][1].get("sessions", [])
+                    if s.get("kind") not in ("easy", "long", "rest")]
+            if hard:
+                f.append(f"{label}: the week after a marathon lays {hard}")
+        ch = p.get("chain") or []
+        if [c.get("label") for c in ch] != ["Second Marathon"]:
+            f.append(f"{label}: the surfaced chain should list only the race ahead: {[c.get('label') for c in ch]}")
+        elif ch[0].get("proj_ctl") is None:
+            f.append(f"{label}: the race ahead lost its own taper's fitness: {ch[0]}")
+        dup = [(k, n) for k in keys for n in {w.get("wk") for w in (p.get(k) or {}).get("weeks", [])}
+               if sum(1 for w in (p.get(k) or {}).get("weeks", []) if w.get("wk") == n) > 1]
+        if dup:
+            f.append(f"{label}: weeks sharing a number inside one phase: {dup[:4]}")
+        return f
+
+    fails = []
+    shape = {}
+    for status1 in ("done", "upcoming"):
+        mem = fixture(status1)
+        p = S.generate_plan(mem, force_regime="assertive", today=today)
+        fails += check(p, status1)
+        shape[status1] = [(ph["key"], ph["weeks"]) for ph in p.get("phases") or []]
+        mem.close()
+    if shape["done"] != shape["upcoming"]:
+        fails.append(f"settling the race moved the road: {shape['upcoming']} → {shape['done']}")
+    # Revert tooth — `select_chain` blind to the anchor: the road is the races ahead only, as before §ROAD
+    orig = E.select_chain
+    undo = _patch_globals(select_chain=lambda objs, _t: orig(objs, today))
+    try:
+        mem = fixture("done")
+        tripped = bool(check(S.generate_plan(mem, force_regime="assertive", today=today), "revert"))
+        mem.close()
+    finally:
+        undo()
+    if not tripped:
+        fails.append("revert tooth did not trip: a road without the run race passed every check")
+    return _st("det", "chain-lived-race",
+               "§ROAD the day after the first marathon of a 2-marathon chain: the run race keeps its "
+               "base/build/peak/taper, the recovery after it holds today's week (easy only), the surfaced "
+               "chain lists the race ahead with its own taper's fitness, no duplicate week numbers, the "
+               "same road settled or not — and a road reduced to the races ahead fails",
+               passed=not fails, expect="lived segment kept + recovery today + chain ahead only + tooth trips",
+               got={"violations": fails or "none"})
+
+
+def _stc_block_step():
+    """§BLOCK — the block step: each block of an A-race chain after the first is laid under
+    BLOCK_PEAK_STEP over the previous block's peak training week. Fixture: two marathons ahead, the
+    first 16 weeks out, the second 22 weeks after it, assertive. (a) with the step at 0 (so it must bind
+    on a chain whose fitness grows), no week of the second block lays more training km than the first
+    block's peak, the block_km axis carries that peak as `ref` and binds somewhere, and the first block
+    carries no block_km axis; (b) the athlete's weekly limit, set lower, holds instead and the axis is
+    week_km; (c) at the shipped step the axis ceiling is 1.15 × the first block's peak; (d) the
+    measure: a week run counts its activities less the race run in it, a week ahead its laid training
+    km, the race session never; `_phase_segment` reads the key suffix. Revert tooth: `_week_km_ceiling`
+    blind to the block cap must let the second block past the first block's peak."""
+    import sqlite3 as _sq
+    today = S._monday(S.datetime.now().date())
+    r1 = today + S.timedelta(weeks=16) - S.timedelta(days=1)
+    r2 = r1 + S.timedelta(weeks=22)
+
+    def fixture():
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(S.SCHEMA)
+        mem.execute("INSERT INTO shape_snapshots(snapshot_date,effective_vo2max,fitness,fatigue) VALUES(?,?,?,?)",
+                    ((today - S.timedelta(days=1)).isoformat(), 50.0, 45.0, 40.0))
+        for label, d in (("First Marathon", r1), ("Second Marathon", r2)):
+            mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) "
+                        "VALUES(?,?,?,?,?,?,?)", ("marathon", label, d.isoformat(), "finish", "A", "upcoming", S._now_iso()))
+        mem.commit()
+        return mem
+
+    def segs(p):
+        out = {}
+        for ph in p.get("phases") or []:
+            out.setdefault(E._phase_segment(ph["key"]), []).extend((p.get(ph["key"]) or {}).get("weeks", []))
+        return out
+
+    def train_km(w):
+        return E._week_km(w.get("sessions") or [])
+
+    def plan_with(**patch):
+        undo = _patch_globals(**patch) if patch else (lambda: None)
+        try:
+            mem = fixture()
+            p = S.generate_plan(mem, force_regime="assertive", today=today)
+            mem.close()
+            return p
+        finally:
+            undo()
+
+    fails = []
+    user0 = E.week_km_max()
+    try:
+        E.set_week_km_max(None)
+        # (a) step 0: the second block may not pass the first block's peak
+        p = plan_with(BLOCK_PEAK_STEP=0.0)
+        sg = segs(p)
+        peak0 = max((train_km(w) for w in sg.get(0, [])), default=0.0)
+        over = [(w["start"], round(train_km(w), 1)) for w in sg.get(1, []) if train_km(w) > peak0 + 0.05]
+        if not peak0 or over:
+            fails.append(f"(a) second block past the first block's peak {round(peak0, 1)}: {over[:4]}")
+        axes = [(w.get("limits") or {}).get("block_km") for w in sg.get(1, [])]
+        axes = [a for a in axes if a]
+        if not axes or any(abs((a.get("ref") or 0) - peak0) > 0.11 for a in axes):
+            fails.append(f"(a) block_km ref is not the first block's peak {round(peak0, 1)}: {[a.get('ref') for a in axes[:3]]}")
+        if not any(a.get("binds") for a in axes) or not any((w.get("limits") or {}).get("binding") == "block_km"
+                                                             for w in sg.get(1, [])):
+            fails.append("(a) the step at 0 never held a week of the second block")
+        if any("block_km" in (w.get("limits") or {}) for w in sg.get(0, [])):
+            fails.append("(a) the first block carries a block step (it has no block before it)")
+        # Revert tooth — the ceiling blind to the block cap
+        orig = E._week_km_ceiling
+        pr = plan_with(BLOCK_PEAK_STEP=0.0, _week_km_ceiling=lambda _bc: orig(None))
+        sr = segs(pr)
+        pk_r = max((train_km(w) for w in sr.get(0, [])), default=0.0)
+        if not any(train_km(w) > pk_r + 0.05 for w in sr.get(1, [])):
+            fails.append("revert tooth did not trip: without the block cap the second block stayed under the first's peak")
+        # (b) the athlete's limit, lower than the step, holds instead
+        E.set_week_km_max(str(int(peak0 * 0.8)))
+        pb = plan_with(BLOCK_PEAK_STEP=0.0)
+        sb = segs(pb)
+        if any("block_km" in (w.get("limits") or {}) for w in sb.get(1, [])):
+            fails.append("(b) the block step published while the athlete's lower limit holds")
+        if not any((w.get("limits") or {}).get("week_km") for w in sb.get(1, [])):
+            fails.append("(b) the athlete's limit is missing from the second block")
+        E.set_week_km_max(None)
+        # (c) the shipped step
+        pc = plan_with()
+        sc = segs(pc)
+        pk_c = max((train_km(w) for w in sc.get(0, [])), default=0.0)
+        ax_c = [(w.get("limits") or {}).get("block_km") for w in sc.get(1, [])]
+        ax_c = [a for a in ax_c if a]
+        if E.BLOCK_PEAK_STEP != 0.15 or not ax_c or any(abs(a["ceiling"] - pk_c * 1.15) > 0.11 for a in ax_c):
+            fails.append(f"(c) the axis ceiling is not 1.15 × {round(pk_c, 1)}: {[a['ceiling'] for a in ax_c[:3]]}")
+        if any(train_km(w) > pk_c * 1.15 + 0.05 for w in sc.get(1, [])):
+            fails.append("(c) a second-block week past 1.15 × the first block's peak")
+    finally:
+        E.set_week_km_max(None if user0 is None else str(user0))
+    # (d) the measure
+    mem = fixture()
+    run_mon = today - S.timedelta(weeks=2)
+    for i, (off, km) in enumerate(((1, 12.0), (3, 15.0), (6, 42.4), (6, 3.0))):   # Sunday: the race + a shakeout
+        mem.execute("INSERT INTO activities(id,date,date_time,sport,distance,duration,trimp) VALUES(?,?,?,?,?,?,?)",
+                    (900 + i, (run_mon + S.timedelta(days=off)).isoformat(),
+                     (run_mon + S.timedelta(days=off)).isoformat() + "T08:00:00", "Running", km, km * 360, km * 10))
+    mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                ("marathon", "Run Race", (run_mon + S.timedelta(days=6)).isoformat(), "finish", "A", "done", S._now_iso()))
+    mem.commit()
+    lived = {"start": run_mon.isoformat(), "sessions": [{"date": run_mon.isoformat(), "km": 99.0}]}
+    ahead = {"start": (today + S.timedelta(weeks=1)).isoformat(),
+             "sessions": [{"date": "x", "km": 20.0}, {"date": "y", "km": 42.2, "race": True}]}
+    got_l = E._block_peak_km(mem, [lived], today)
+    got_a = E._block_peak_km(mem, [ahead], today)
+    if got_l is None or abs(got_l - 30.0) > 0.05:
+        fails.append(f"(d) a week run should count 12 + 15 + 3 = 30 km (the 42.4 race off, the log not the lay): {got_l}")
+    if got_a is None or abs(got_a - 20.0) > 0.05:
+        fails.append(f"(d) a week ahead should count its 20 km of training, not the race: {got_a}")
+    mem.close()
+    segk = {k: E._phase_segment(k) for k in ("rebase", "base", "taper", "recovery1", "peak2", "taper12")}
+    if segk != {"rebase": 0, "base": 0, "taper": 0, "recovery1": 1, "peak2": 2, "taper12": 12}:
+        fails.append(f"(d) _phase_segment: {segk}")
+    return _st("det", "block-step",
+               "§BLOCK a chain's second block is laid under BLOCK_PEAK_STEP over the first block's peak training "
+               "week (axis block_km, ref = that peak, binds at step 0); the athlete's lower weekly limit holds "
+               "instead; the first block has no step; a week run counts its log less the race, a week ahead its "
+               "laid training km — and the ceiling blind to the block cap lets the second block past",
+               passed=not fails, expect="step holds + axis + lower user limit wins + measure + tooth trips",
+               got={"violations": fails or "none"})
+
+
 def _stc_chain_finish_time():
     """§CHAIN3 — generate_plan over the same two-marathon chain det/chain-recovery uses (First
     Marathon 12wk out, Second Marathon 34wk out — a real 22wk-apart co-equal pair, not a tune-up).
@@ -13134,6 +13352,230 @@ def _stc_plandrift_run_race():
                expect="the just-run race is listed and opened on during recovery, a later pick wins, "
                       "the public box is unchanged",
                got={"violations": fails or "none"})
+
+
+def _stc_ledger_chain_race():
+    """1.0.0 — a race is scored off the last plan that CARRIED it, as its own objective or as a leg of
+    a chain. The scorer and the ledger matched a plan's own objective only, so once a later race was
+    added every new plan headlined that one, and the earlier race was settled against the last plan
+    built before the addition: ten weeks old in the case that showed it, with a smaller miss than the
+    forecast standing on race eve.
+
+    Fixture: a plan for the first race alone (T-70), then plans headlining a second race with the first
+    as a leg (T-56, T-2, and one on race day, which is not a forecast). (a) the scorer and the
+    candidate list read the T-2 leg; (b) the second race's own numbers never score the first; (c) the
+    scan writes the final word at T-2 and the eight-week word at T-56; (d) a ledger row and a saved
+    outcome that name the T-70 plan are settled again, once, and a row that already names the right
+    plan is left alone. Tooth: with the chain branch gone the answer is the T-70 plan."""
+    import sqlite3 as _sq
+    from datetime import date as _d, timedelta as _td
+    fails, race, later = [], _d(2026, 5, 3), _d(2026, 10, 4)
+    A = {"label": "First Marathon", "date": race.isoformat(), "type": "marathon"}
+    B = {"label": "Second Marathon", "date": later.isoformat(), "type": "marathon"}
+
+    def ft(secs):
+        return {"seconds": secs, "hms": S._fmt_hms(secs),
+                "band": {"lo_seconds": secs - 900, "hi_seconds": secs + 900, "sigma_log": 0.06,
+                         "lo_hms": S._fmt_hms(secs - 900), "hi_hms": S._fmt_hms(secs + 900)}}
+    mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+    mem.executescript(S.SCHEMA)
+    solo = {"objective": A, "feasibility": {"finish_time": ft(14900)}, "chain": [dict(A)]}
+    def chained(a_s, b_s):
+        return {"objective": B, "feasibility": {"finish_time": ft(b_s)},
+                "chain": [dict(A, finish_time=ft(a_s)), dict(B, finish_time=ft(b_s))]}
+    for pid, back, pl in ((1, 70, solo), (2, 56, chained(14700, 13900)), (3, 2, chained(14400, 13600)),
+                          (4, 0, chained(15000, 13500))):
+        mem.execute("INSERT INTO plans(id,created_at,for_date,inputs,plan) VALUES(?,?,?,'{}',?)",
+                    (pid, "now", (race - _td(days=back)).isoformat(), S.json.dumps(pl)))
+    actual = 15000
+    stale = dict(S.score_finish(ft(14900), actual), plan_id=1)
+    mem.execute("INSERT INTO objectives(id,type,label,date,target,priority,status,created_at,outcome) "
+                "VALUES(1,'marathon',?,?,'finish','A','done','now',?)",
+                (A["label"], A["date"], S.json.dumps({"status": "finished", "actual_seconds": actual,
+                                                      "prediction": stale})))
+    mem.commit()
+
+    # (a) + (b)
+    got = S._ft_prediction_score(mem, A["date"], "marathon", actual, A["label"])
+    if not got or got["plan_id"] != 3 or got["p50_seconds"] != 14400:
+        fails.append(f"(a) the race settled against plan {got and got['plan_id']} "
+                     f"(p50 {got and got['p50_seconds']}), want the T-2 plan's own leg (3, 14400)")
+    cands = [(c[0], c[2]["seconds"]) for c in S._tr_race_plans(mem, A["date"], "marathon", A["label"])]
+    if cands != [(3, 14400), (2, 14700), (1, 14900)]:
+        fails.append(f"(a/b) candidate plans {cands}, want the first race's own number from each, newest first")
+
+    # (c) the scan, on an empty ledger
+    S.track_record_scan(mem, today=(race + _td(days=1)).isoformat())
+    rows = {r["kind"]: (r["predicted"], r["lead_days"]) for r in
+            mem.execute("SELECT * FROM track_record WHERE kind LIKE 'race%'").fetchall()}
+    if rows != {"race_final": (14400.0, 2), "race_t8": (14700.0, 56)}:
+        fails.append(f"(c) ledger rows {rows}")
+
+    # (d) the one-shot re-score of a row that names the wrong plan
+    mem.execute("UPDATE track_record SET predicted=14900, lead_days=70, payload=? WHERE kind='race_final'",
+                (S.json.dumps(stale),))
+    mem.commit()
+    n1 = S.track_record_race_rescore(mem)
+    kept = [r["kind"] for r in mem.execute("SELECT kind FROM track_record WHERE kind LIKE 'race%'").fetchall()]
+    S.track_record_scan(mem, today=(race + _td(days=1)).isoformat())
+    fin = mem.execute("SELECT predicted FROM track_record WHERE kind='race_final'").fetchone()
+    oc = S.json.loads(mem.execute("SELECT outcome FROM objectives").fetchone()["outcome"])["prediction"]
+    n2 = S.track_record_race_rescore(mem)
+    if n1 != 2 or kept != ["race_t8"] or not fin or fin["predicted"] != 14400.0 \
+            or oc["plan_id"] != 3 or n2 != 0:
+        fails.append(f"(d) re-score changed {n1} then {n2}, kept {kept}, final {fin and fin['predicted']}, "
+                     f"outcome plan {oc.get('plan_id')}")
+
+    # tooth: the old rule, the plan's own objective only
+    real = S._plan_goal_view
+    undo = _patch_globals(_plan_goal_view=lambda pl, g: real(dict(pl, chain=[]), g))
+    try:
+        old = S._ft_prediction_score(mem, A["date"], "marathon", actual, A["label"])
+    finally:
+        undo()
+    if not old or old["plan_id"] != 1:
+        fails.append(f"tooth: with the chain unread the score should fall back to plan 1, got {old and old['plan_id']}")
+    mem.close()
+    return _st("det", "ledger-chain-race",
+               "a race that is a leg of a chain is scored off the last plan that carried it; rows settled "
+               "against an older plan are scored again once",
+               passed=not fails, expect="final = the T-2 leg, eight-week = the T-56 leg, one re-score",
+               got={"violations": fails or "none"})
+
+
+def _stc_drift_fitness():
+    """1.0.0 — the drift card's fitness line on a road sealed part-way, and the race-eve reading.
+
+    A road is sealed again when a later race joins the chain, and that plan keeps its lived weeks. The
+    card rolled the plan's seed (the fitness on the day it was made) from the road's FIRST day, months
+    earlier, and read the distance between that and the real curve as the offset between two scales.
+    On an athlete who had built since, the "offset" was the whole build, and a rebuild a little behind
+    its plan read far ahead. The look-back after the race had a second fault: the fitness "arrived" with
+    was race day's own value, which already holds the race's load, held against the plan's PEAK.
+
+    Fixture: 16 weeks of rising load, the plan sealed in week 12 with a seed 1.5 points above the
+    reconstruction (the scale offset), a first race in week 14 and a second race later. (a) run exactly
+    as laid, the card reads level the week after the seal, on both the live and the look-back view;
+    (b) `arrived` is the CTL the evening before the race; (c) a week with nothing run reads behind by
+    what the EWMA lost, no more; (d) a road sealed on its first day still reads level that day.
+    Tooth: the old rule's offset is more than 10 points on this fixture."""
+    import sqlite3 as _sq
+    from datetime import timedelta as _td
+    real_dt, fails, detail = S.datetime, [], {}
+    t0 = S._date("2026-01-05")                                    # a Monday
+    race, later = t0 + _td(days=14 * 7 - 1), t0 + _td(days=40 * 7 - 1)
+    sealed = t0 + _td(days=11 * 7 + 3)                            # a Thursday, eleven weeks in
+    OFFSET = 1.5
+    A = {"label": "First Marathon", "date": race.isoformat(), "type": "marathon"}
+    B = {"label": "Second Marathon", "date": later.isoformat(), "type": "marathon"}
+
+    def load(d):                                                  # what the plan lays and, unless skipped, what is run
+        if d == race:
+            return 480.0
+        return 0.0 if d.weekday() in (0, 4) else 40.0 + 7.0 * min(16, (d - t0).days // 7)
+
+    def build(until, skip=()):
+        mem = _sq.connect(":memory:"); mem.row_factory = _sq.Row
+        mem.executescript(S.SCHEMA)
+        d = t0 - _td(days=28)
+        while d <= until:
+            tr = 25.0 if d < t0 else load(d)
+            if tr and d not in skip:
+                mem.execute("INSERT INTO activities(date_time,date,sport,distance,duration,elapsed_time,hr_avg,trimp) "
+                            "VALUES(?,?,?,?,?,?,?,?)", (d.isoformat() + "T08:00:00", d.isoformat(), "Running",
+                                                        42.4 if d == race else 10.0, 14000 if d == race else 3600,
+                                                        14000 if d == race else 3600, 145, tr))
+            d += _td(days=1)
+        return mem
+
+    def bank(mem, made, start):
+        seed = {p["date"]: p for p in S.reconstruct_history(mem, end=until_iso(made - _td(days=1)))}[until_iso(made - _td(days=1))]
+        weeks, m = [], start
+        while m <= later:
+            days = [m + _td(days=i) for i in range(7)]
+            weeks.append({"start": m.isoformat(), "km": 50.0, "trimp_total": sum(load(x) for x in days),
+                          "sessions": [{"date": x.isoformat(), "km": 10.0, "trimp": load(x)} for x in days if load(x)]})
+            m += _td(days=7)
+        pl = {"ok": True, "mode": "race", "block": {"weeks": weeks}, "objective": B,
+              "shape": {"ctl": seed["ctl"] + OFFSET, "atl": seed["atl"]},
+              "chain": [dict(A, proj_ctl=99.0), dict(B, proj_ctl=99.0)],
+              "feasibility": {"projected_ctl": 99.0, "verdict": "finish"}}
+        mem.execute("INSERT INTO plans(created_at,for_date,inputs,plan) VALUES(?,?,'{}',?)",
+                    (made.isoformat() + "T21:00:00+00:00", made.isoformat(), S.json.dumps(pl)))
+        mem.commit()
+
+    def until_iso(d):
+        return d.isoformat()
+
+    def ask(mem, day, url="/api/plandrift"):
+        pinned = real_dt(day.year, day.month, day.day, 12, 0, 0)
+
+        class _Clock(real_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return pinned.replace(tzinfo=tz) if tz is not None else pinned
+        undo = _patch_globals(datetime=_Clock, get_db=(lambda: mem))
+        try:
+            with S.app.test_request_context(url):
+                return S.api_plandrift().get_json() or {}
+        finally:
+            undo()
+
+    # (a) live, a Wednesday two weeks after the seal and before the race: run exactly as laid
+    live = sealed + _td(days=13)
+    mem = build(live - _td(days=1)); bank(mem, sealed, t0)
+    f = (ask(mem, live).get("scorecard") or {}).get("fitness") or {}
+    detail["live"] = f
+    if f.get("state") != "level" or abs(f.get("gap") if f.get("gap") is not None else 99) > 0.2:
+        fails.append(f"(a) live, run as laid: {f} (want level, gap 0 — the {OFFSET} offset is a scale, not fitness)")
+    recon = {p["date"]: p["ctl"] for p in S.reconstruct_history(mem, end=until_iso(live - _td(days=1)))}
+    old_seam = recon[until_iso(t0 + _td(days=6))] - (recon[until_iso(sealed - _td(days=1))] + OFFSET)
+    if abs(old_seam) < 10:
+        fails.append(f"tooth: the seed laid on the road's first day is only {old_seam:.1f} off — the fixture proves nothing")
+    mem.close()
+
+    # (b) the look-back, two days after the race
+    mem = build(race + _td(days=1)); bank(mem, sealed, t0)
+    mem.execute("INSERT INTO objectives(type,label,date,target,priority,status,created_at) "
+                "VALUES('marathon',?,?,'finish','A','upcoming','now')", (A["label"], A["date"]))
+    mem.commit()
+    sc = ask(mem, race + _td(days=2)).get("scorecard") or {}
+    rf = (sc.get("reckoning") or {}).get("fitness") or {}
+    detail["look_back"] = rf
+    recon = {p["date"]: p["ctl"] for p in S.reconstruct_history(mem, end=race.isoformat())}
+    eve, day = recon[until_iso(race - _td(days=1))], recon[race.isoformat()]
+    if day - eve < 5:
+        fails.append(f"tooth: the race's own load moves CTL by {day - eve:.1f} only")
+    if rf.get("arrived") is None or abs(rf["arrived"] - eve) > 0.06:
+        fails.append(f"(b) arrived {rf.get('arrived')}, want the race-eve CTL {eve:.1f} (race day itself reads {day:.1f})")
+    if rf.get("state") != "level" or abs(rf.get("gap") if rf.get("gap") is not None else 99) > 0.2:
+        fails.append(f"(b) run exactly as laid, the look-back reads {rf}, want level")
+    mem.close()
+
+    # (c) the last seven days unrun
+    skip = {live - _td(days=i) for i in range(1, 8)}
+    mem = build(live - _td(days=1), skip=skip); bank(mem, sealed, t0)
+    full = {p["date"]: p["ctl"] for p in S.reconstruct_history(build(live - _td(days=1)), end=until_iso(live - _td(days=1)))}
+    have = {p["date"]: p["ctl"] for p in S.reconstruct_history(mem, end=until_iso(live - _td(days=1)))}
+    y = until_iso(live - _td(days=1))
+    f = (ask(mem, live).get("scorecard") or {}).get("fitness") or {}
+    want = have[y] - full[y] if y in have else None
+    if want is not None and (f.get("state") != "behind" or abs(f["gap"] - want) > 0.3):
+        fails.append(f"(c) seven days missed: {f}, want behind by {want:.1f}")
+    mem.close()
+
+    # (d) a road sealed on its own first day (a Monday), read the same day
+    mon = t0 + _td(days=11 * 7)
+    mem = build(mon - _td(days=1)); bank(mem, mon, mon)
+    f = (ask(mem, mon).get("scorecard") or {}).get("fitness") or {}
+    if f.get("state") != "level" or f.get("gap") != 0.0:
+        fails.append(f"(d) sealed today: {f}, want level at 0")
+    mem.close()
+    return _st("det", "drift-fitness",
+               "the drift card's founding fitness curve starts from the fitness of the day the plan was made, "
+               "both sides read at the end of yesterday; the look-back reads race-eve fitness",
+               passed=not fails, expect="run as laid reads level on both views; a missed week reads its own loss",
+               got={"violations": fails or "none", **detail})
 
 
 def _stc_latest_running():
@@ -28643,8 +29085,10 @@ def _run_server_selftest(db, categories=None):
                  lambda: _stc_cli_no_scheduler(), lambda: _stc_client_ip_trust(),
                  lambda: _stc_csrf_origin_ipv6(),
                  lambda: _stc_chain_drift(), lambda: _stc_goal_moved(),
-                 lambda: _stc_ctl_forecast_bias(), lambda: _stc_multi_a_plan(), lambda: _stc_chain_recovery(),
+                 lambda: _stc_ctl_forecast_bias(), lambda: _stc_multi_a_plan(), lambda: _stc_chain_recovery(), lambda: _stc_chain_lived_race(),   # §ROAD
+                 lambda: _stc_block_step(),   # §BLOCK
                  lambda: _stc_chain_finish_time(), lambda: _stc_plandrift_race(), lambda: _stc_plandrift_run_race(),
+                 lambda: _stc_ledger_chain_race(), lambda: _stc_drift_fitness(),
                  lambda: _stc_latest_running(), lambda: _stc_run_family(),
                  lambda: _stc_lthr(), lambda: _stc_lthr_manual(), lambda: _stc_zones(),
                  lambda: _stc_hr_zones(), lambda: _stc_pace_hr_coherence(),
@@ -29697,7 +30141,7 @@ def _stc_music_page():
     the module adds are in the spec, listed by /api/secrets and never echoed. (d) Names: a session's
     playlist name carries the day, the kind, the km and the target; the race's carries its label; a
     description never exceeds Spotify's cap. (e) `upcoming_sessions` keeps the window, drops rest and
-    zero-km days, and always includes the race. (f) Settings validate out loud and round-trip — on a
+    zero-km days, includes the race ahead wherever it sits, and leaves out a race already run. (f) Settings validate out loud and round-trip — on a
     throwaway music.db, never the instance's."""
     if M is None:
         return _music_skip("music-page", "§BEAT — page, gating, secrets, names, settings")
@@ -29778,6 +30222,12 @@ def _stc_music_page():
         up = [s["key"] for s in M.upcoming_sessions(plan, _d(2026, 9, 7))]
         if up != ["2026-09-07-easy", "2026-12-06-race"]:
             fails.append(f"(e) upcoming: {up}")
+        up = [s["key"] for s in M.upcoming_sessions(plan, _d(2026, 12, 6))]
+        if up != ["2026-12-06-race"]:
+            fails.append(f"(e) upcoming on race day: {up}")
+        up = [s["key"] for s in M.upcoming_sessions(plan, _d(2026, 12, 7))]
+        if up:
+            fails.append(f"(e) a race already run is still upcoming: {up}")
         ok, err = M.validate_music_setting("step_pct", "9")
         if ok or not err:
             fails.append("(f) a 9 % step was accepted")

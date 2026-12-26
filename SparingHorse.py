@@ -95,7 +95,7 @@ from sh_engine import (
     _distribute_week, _eow_soft, _eq_factor, _ewma_step, _fmt_hms, _ft_band, _ft_base_time,
     _ft_cold_start, _ft_correction, _ft_daniels_time, _ft_dispersion, _ft_endurance,
     _ft_plan_race_long, _ft_plan_weekly_trimps, _ft_prediction_score, _ft_project_evo2,
-    _ft_race_corpus, _tagged_race, _ft_race_to_standard, _official_time, _gun_seconds, _ft_reading_noise, _ft_scale_tilt, _ft_shrunk_correction, _ft_shrunk_slope,
+    _ft_race_corpus, _tagged_race, _ft_race_to_standard, _official_time, _gun_seconds, _plan_goal_view, _ft_reading_noise, _ft_scale_tilt, _ft_shrunk_correction, _ft_shrunk_slope,
     _ft_speed_state, _ft_state_at, _ft_transfer_correction, _ft_vo2_from_race, _ft_vo2_series,
     _ft_weekly_response_pairs, _ft_weekly_series, _full_peak, _HALF_INTERP, _hard_share,
     HALF_PACE_FRAC, MARATHON_PACE_FRAC, _is_down, _is_taper, _week_role, _week_phase,
@@ -1835,11 +1835,12 @@ def init_db():
     # rows scored against the old basis go once, and the scan re-writes the weeks that still qualify
     # now rather than at the next nightly pass. The scan is the nightly's own code; a failure here
     # must not keep the app from starting — the nightly will run it again.
-    if track_record_override_rescore(db):
+    # 1.0.0 — the race rows scored off a plan that was not the last to carry the race go the same way.
+    if track_record_override_rescore(db) + track_record_race_rescore(db):
         try:
             track_record_scan(db)
         except Exception as e:                                   # noqa: BLE001 — start-up must survive
-            print(f"[init_db] override re-score deferred to the nightly scan: {e}", file=sys.stderr)
+            print(f"[init_db] ledger re-score deferred to the nightly scan: {e}", file=sys.stderr)
     db.commit()
     db.close()
 
@@ -6516,6 +6517,10 @@ TR_OVERRIDE_BASIS = "sheet_km"   # 0.60.4 — the override denominator, stamped 
                                  # against anything else are dropped ONCE and re-scored (track_record_override_rescore)
 
 
+TR_RACE_BASIS = "road"   # 1.0.0 — a race is scored off the last plan that carried it, headline or chain leg
+                         # (track_record_race_rescore settles the older rows again, once)
+
+
 def score_ctl_week(predicted, actual):
     """One weekly fitness checkpoint. Signed error, POSITIVE meaning the athlete came out fitter
     than the plan projected — the direction matters more than the magnitude here, because a
@@ -6581,10 +6586,10 @@ def _tr_plan_weeks(plan):
 
 
 def _tr_race_plans(db, race_date_iso, race_type, race_label=None):
-    """Every saved plan generated before this race whose ANCHOR is this race and which carried a
-    finish time, newest first: (plan_id, for_date, finish_time dict). The founding-road matching
-    rule is `_same_race` (§GM) — the one `_ft_prediction_score` already uses, so a race that moved
-    is still scored against the plans built for it."""
+    """Every saved plan generated before this race which carried a finish time for it, newest first:
+    (plan_id, for_date, finish_time dict). Read through `_plan_goal_view`, as `_ft_prediction_score`
+    is: a plan that headlines a later race still carries this one as a leg of its chain, and a race
+    that moved (§GM) is still scored against the plans built for it."""
     race = {"date": race_date_iso, "type": race_type, "label": race_label}
     out = []
     for r in db.execute("SELECT id, for_date, plan FROM plans WHERE for_date < ? ORDER BY id DESC",
@@ -6593,9 +6598,8 @@ def _tr_race_plans(db, race_date_iso, race_type, race_label=None):
             p = json.loads(r["plan"])
         except (ValueError, TypeError):
             continue
-        o = p.get("objective") or {}
-        ft = (p.get("feasibility") or {}).get("finish_time") or {}
-        if _same_race(o, race) and ft.get("seconds"):
+        ft = (_plan_goal_view(p, race) or {}).get("finish_time") or {}
+        if ft.get("seconds"):
             out.append((r["id"], r["for_date"], ft))
     return out
 
@@ -6633,6 +6637,48 @@ def track_record_override_rescore(db):
             dropped += 1
     set_meta(db, "tr:override_basis", TR_OVERRIDE_BASIS)
     return dropped
+
+
+def track_record_race_rescore(db):
+    """1.0.0 — settle again, ONCE, the races scored before the scorer read a race as a leg of a chain.
+    It matched a plan's own objective only, so a race followed by a later one was scored against the
+    last plan built before the later race was added, weeks old by race day. As with the override rows
+    (`track_record_override_rescore`), write-once protects a score from hindsight; it does not protect
+    a row that names the wrong plan. A `race_final`/`race_t8` row whose plan is not the one the rule
+    picks now is dropped (the scan re-writes it) and the prediction in the race's saved outcome is
+    scored again. A meta marker keeps a restart from repeating it. Returns the rows changed."""
+    if get_meta(db, "tr:race_basis") == TR_RACE_BASIS:
+        return 0
+    changed = 0
+    for o in db.execute("SELECT id, type, label, date, outcome FROM objectives "
+                        "WHERE status='done' AND outcome IS NOT NULL").fetchall():
+        try:
+            oc = json.loads(o["outcome"] or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not o["date"] or oc.get("status") != "finished" or not oc.get("actual_seconds"):
+            continue
+        cands = _tr_race_plans(db, o["date"], o["type"], o["label"])
+        if not cands:
+            continue
+        want = _date(o["date"]) - timedelta(days=TR_T8_DAYS)
+        near = min(cands, key=lambda c: abs((_date(c[1]) - want).days))
+        key = f"{o['date']}|{(o['type'] or '').lower()}"
+        for kind, pick in (("race_final", cands[0]), ("race_t8", near)):
+            row = db.execute("SELECT payload FROM track_record WHERE kind=? AND key=?", (kind, key)).fetchone()
+            try:
+                scored = json.loads(row["payload"] or "{}").get("plan_id") if row else pick[0]
+            except (ValueError, TypeError):
+                scored = None
+            if scored != pick[0]:
+                db.execute("DELETE FROM track_record WHERE kind=? AND key=?", (kind, key))
+                changed += 1
+        if (oc.get("prediction") or {}).get("plan_id") not in (None, cands[0][0]):
+            oc["prediction"] = _ft_prediction_score(db, o["date"], o["type"], oc["actual_seconds"], o["label"])
+            db.execute("UPDATE objectives SET outcome=? WHERE id=?", (json.dumps(oc), o["id"]))
+            changed += 1
+    set_meta(db, "tr:race_basis", TR_RACE_BASIS)
+    return changed
 
 
 def track_record_scan(db, today=None):
@@ -8888,6 +8934,7 @@ _PV_WEEK = {"adjusted": True, "clipped": True, "deload_forced": True, "deload_pu
                        "long_max": {**_PV_LIMIT_AXIS, "km": True, "max_km": True},   # §LRMAX
                        "eq_session": _PV_LIMIT_AXIS, "chronic": _PV_LIMIT_AXIS,
                        "week_km": {**_PV_LIMIT_AXIS, "carved": True},   # SH-72 — the athlete's weekly limit
+                       "block_km": {**_PV_LIMIT_AXIS, "carved": True, "ref": True, "step": True},   # §BLOCK
                        "tissue": {"streak": True, "limit": True, "headroom": True, "binds": True, "basis": True, "unit": True,
                                   "exempt": True, "note": True},   # §MESO4 — the peak exemption, named
                        "risk": {"axis": True, "cohort": True, "note": True, "n": True, "basis": True, "read": True}},
@@ -9568,6 +9615,35 @@ def _weekly_ctl(curve, since=None, upto=None):
     return [{"date": m.isoformat(), "ctl": v} for m, v in sorted(byweek.items())]
 
 
+def _founding_ctl(plan, sealed, hist):
+    """The founding road's daily CTL curve and its by-day lookup: (curve, by_day). `hist` is the
+    reconstructed daily curve; None for `by_day` when it does not reach the day before `sealed`.
+
+    A road can be sealed part-way: a later race joins the chain and the new plan keeps its lived
+    weeks. So the curve is what was LIVED up to the day before the plan was made, then the plan's own
+    sessions rolled from the fitness of that evening. Rolling the plan's seed from the road's FIRST
+    day instead put the fitness of the day it was made months early, and the distance between that
+    and the real curve was then read as an offset between two scales.
+
+    It starts from the reconstructed CTL, not the snapshot the plan was seeded with. The two sit a
+    little apart, and that offset fades as both roll over the same load, so no constant takes it out;
+    from the same start, on the same loads, the gap to the actual curve is what was run differently.
+    `by_day` carries the evening before the seal as well, for a road sealed on its first day."""
+    daily, weeks = _plan_daily_trimps(plan), _plan_weeks(plan)
+    if not daily or not weeks:
+        return [], None
+    start, end = _date(weeks[0]["start"]), max(_date(d) for d in daily)
+    eve = (sealed - timedelta(days=1)).isoformat()
+    lived = {p["date"]: p for p in hist if p["date"] <= eve}
+    if eve not in lived or sealed > end:                  # no history to start from: the plan's own seed
+        ash = plan.get("shape") or {}
+        return roll(daily, start, end, ctl0=ash.get("ctl") or 0.0, atl0=ash.get("atl") or 0.0), None
+    curve = [{"date": d, "ctl": p["ctl"]} for d, p in lived.items() if d >= start.isoformat()]
+    curve += roll({d: t for d, t in daily.items() if d > eve}, sealed, end,
+                  ctl0=lived[eve]["ctl"], atl0=lived[eve]["atl"])
+    return curve, {eve: lived[eve]["ctl"], **{p["date"]: p["ctl"] for p in curve}}
+
+
 def _actual_weekly_km():
     """{Monday(date): running km} for every ISO week we own — actuals for the cumulative line."""
     out = {}
@@ -9626,26 +9702,6 @@ def _chain_drift(anchor, current, today, race_date, dup_count):
             next_peak = c_chain[d]
             break
     return drift, next_peak
-
-
-def _plan_goal_view(p, goal):
-    """§CHAIN3 — the feasibility-like dict plan `p` carries for `goal` (a race dict: label/date/
-    type): the plan's own objective's feasibility when `goal` IS that objective (unchanged from
-    before §CHAIN3 — the headline race, on the plan's own `feasibility`), or, when `goal` is an
-    EARLIER leg riding that plan's own chain (a plan headlining race 2 still built race 1's own
-    segment), that leg's own per-race numbers off the chain entry (§CHAIN3's `finish_time`/
-    `proj_ctl`/`feasibility` on a multi-A build). None when this plan says nothing about that race
-    at all — the caller (the outcome series, the §FT4 ledger) skips it, same as a missing verdict
-    always has."""
-    if not goal:
-        return None
-    if _same_race(p.get("objective") or {}, goal):
-        return p.get("feasibility") or {}
-    for c in (p.get("chain") or []):
-        if _same_race(c, goal):
-            return {"projected_ctl": c.get("proj_ctl"), "verdict": c.get("feasibility"),
-                    "finish_time": c.get("finish_time")}
-    return None
 
 
 def _drift_run_races(db, rows, today):
@@ -9796,13 +9852,11 @@ def api_plandrift():
             cur_dist.append({"date": w["start"], "cum": round(cum, 1), "kind": "proj"})
 
     # — ctl: initial projection vs de-dup actual continued by the current plan's projection —
-    ad = _plan_daily_trimps(anchor)
-    ash = anchor.get("shape") or {}
-    init_ctl = _weekly_ctl(
-        roll(ad, _date(aw[0]["start"]), max(_date(d) for d in ad),
-             ctl0=ash.get("ctl") or 0.0, atl0=ash.get("atl") or 0.0)
-    ) if ad else []
-    actual_ctl = _weekly_ctl(reconstruct_history(db), since=anchor_mon, upto=today)
+    hist = reconstruct_history(db)
+    init_curve, found_by_day = _founding_ctl(anchor, _date(anchor_row["for_date"]), hist)
+    init_ctl = _weekly_ctl(init_curve)
+    actual_ctl = _weekly_ctl(hist, since=anchor_mon, upto=today)
+    actual_by_day = {p["date"]: p["ctl"] for p in hist}
     modeled, _snap = current_model(db)
     fwd = _plan_daily_trimps(current, since=(today_mon + timedelta(days=7)).isoformat())
     cur_ctl = []
@@ -9901,7 +9955,13 @@ def api_plandrift():
 
     cur_actual = [p for p in cur_dist if p.get("kind") == "actual"]
     vol_found, vol_now = _at_today(init_dist, "cum"), (cur_actual[-1]["cum"] if cur_actual else None)
-    fit_found, fit_now = _at_today(init_ctl, "ctl"), (actual_ctl[-1]["ctl"] if actual_ctl else None)
+    # Fitness is read at the END OF YESTERDAY on both sides: the plan's value for this week is its
+    # Sunday value, with the long run in it, and today's session may not have been run yet.
+    yday = (today - timedelta(days=1)).isoformat()
+    if found_by_day is not None:
+        fit_found, fit_now = found_by_day.get(yday), actual_by_day.get(yday)
+    else:                                                 # no history on the day before the seal: week values
+        fit_found, fit_now = _at_today(init_ctl, "ctl"), (actual_ctl[-1]["ctl"] if actual_ctl else None)
     # SH-85 — the race axis reads the SELECTED race's own numbers through `_plan_goal_view`
     # (§CHAIN3), as the outcome series does: a plan's own `feasibility` is its headline (last)
     # race, so a picked earlier leg printed its name over the final race's projection.
@@ -9911,11 +9971,13 @@ def api_plandrift():
     race_found = race_view_found.get("projected_ctl")    # same founding road
     race_now = race_view_now.get("projected_ctl")
 
-    # CTL has a t0 seam the cumulative-km road doesn't: the plan's curve seeds from Runalyze's
-    # snapshot (`shape.ctl`) while the actual curve is locally reconstructed — they start a few
-    # points apart by construction, not by drift. Measure fitness as DIVERGENCE SINCE the shared
-    # baseline (subtract that t0 offset), so a just-sealed baseline reads ~level, not fake-behind.
-    fit_seam = (actual_ctl[0]["ctl"] - init_ctl[0]["ctl"]) if (actual_ctl and init_ctl) else 0.0
+    # The founding curve starts from the reconstructed fitness of the evening before the plan was made
+    # (`_founding_ctl`), so both sides are on one scale and a just-sealed baseline reads level. Only
+    # when the history does not reach that day is the curve rolled from Runalyze's snapshot, a few
+    # points apart by construction: that t0 offset is then taken out here.
+    fit_seam = 0.0
+    if found_by_day is None and actual_ctl and init_ctl:
+        fit_seam = actual_ctl[0]["ctl"] - init_ctl[0]["ctl"]
     vol_gap, race_gap = _gap(vol_now, vol_found), _gap(race_now, race_found)
     fit_gap = None if (fit_now is None or fit_found is None) else round((fit_now - fit_found) - fit_seam, 1)
     vol_state, fit_state = _state(vol_gap, 5.0), _state(fit_gap, 2.0)      # ±5 km, ±2 CTL: decisive
@@ -9935,21 +9997,26 @@ def api_plandrift():
     # "shape + plan only" posture — so the reckoning is PRIVATE-only (withheld on the read-only mirror).
     reckoning = None
     if settled and not READONLY:
-        arrived = None                                    # actual CTL on race day, from the full reconstruction
-        for p in reconstruct_history(db):                 # (not the anchor-windowed series — the race may pre-date it)
-            if _date(p["date"]) <= race_date:
-                arrived = round(p["ctl"], 1)
-            else:
-                break
-        # same t0 seam as the fitness axis: projected_ctl is on the plan/snapshot scale, the arrived
-        # CTL is locally reconstructed — subtract the constant offset so the gap is real divergence.
-        fit_reck_gap = (None if (arrived is None or race_found is None)
-                        else round((arrived - race_found) - fit_seam, 1))
+        # The fitness ARRIVED with is the CTL at the end of the day before: race day's own value
+        # already holds the race's load (a marathon adds more than ten points). It is held against the
+        # founding road's CTL for that same evening, not `projected_ctl`, which is the PEAK carried
+        # into the taper and sits above race-eve fitness on any plan that tapers.
+        eve = race_date - timedelta(days=1)
+        arrived = actual_by_day.get(eve.isoformat())
+        arrived = None if arrived is None else round(arrived, 1)
+        sealed_by = _date(anchor_row["for_date"]) - timedelta(days=1)
+        eve_found = found_by_day.get(eve.isoformat()) if (found_by_day and eve >= sealed_by) else None
+        if eve_found is None:                             # a road sealed after the race says nothing of that day
+            eve_found = race_found
+        # `fit_seam`: as on the fitness axis, 0 unless the road had to start from the snapshot
+        fit_reck_gap = (None if (arrived is None or eve_found is None)
+                        else round((arrived - eve_found) - fit_seam, 1))
         act, race_status = _race_day_activity(db, obj.get("date"), obj.get("type"))
         goal_s = _parse_goal_seconds(obj.get("target"), obj.get("type"))
         actual_s = _race_seconds(act) if (act and race_status == "finished") else None
         reckoning = {
-            "fitness": {"projected": race_found, "arrived": arrived, "gap": fit_reck_gap,
+            "fitness": {"projected": None if eve_found is None else round(eve_found, 1),
+                        "arrived": arrived, "gap": fit_reck_gap,
                         "state": _state(fit_reck_gap, 2.0)},
             "result": {"goal": obj.get("target"), "goal_seconds": goal_s, "status": race_status,
                        "actual_seconds": actual_s, "actual": _fmt_hms(actual_s), "found": bool(act),
@@ -12418,8 +12485,8 @@ def seed_synthetic_db(db, weeks=24, end=None, seed=42, with_objective=True, past
         # make the founding projection believable vs what was actually arrived (a small ~2-CTL shortfall),
         # so the demo reckoning reads "landed just short" rather than off the engine's re-base artifact.
         rd_ctl = None
-        for h in reconstruct_history(db, end=race_day.isoformat()):
-            rd_ctl = h["ctl"]
+        for h in reconstruct_history(db, end=(race_day - timedelta(days=1)).isoformat()):
+            rd_ctl = h["ctl"]                             # the evening before: the race's load is not in it
         if pj.get("feasibility") and rd_ctl:
             pj["feasibility"]["projected_ctl"] = round(rd_ctl + 2)
         db.execute("UPDATE plans SET plan=? WHERE id=?", (json.dumps(pj), prow["id"]))

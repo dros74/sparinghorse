@@ -11,9 +11,9 @@ Named for Pheidippides, who *spares the horse by being the horse*.
 **Try it without an account:** [demo-sparinghorse.rosado.lu](https://demo-sparinghorse.rosado.lu) is the
 full console over a synthetic athlete. It resets itself every hour.
 
-> **The engine is under active development.** Its heuristics, limits and outputs can change between
-> versions. Treat a plan as a governed starting point to reason about, not a fixed prescription, and read
-> it alongside the note below.
+> I trained for a full marathon with this app, starting from a break in running, so I'm calling it 1.0.
+> I'm still working on the engine, and plans can change from one version to the next. Use the plan as a
+> starting point and keep using your own judgement, and please read the note below too.
 
 > **Not medical advice.** Sparing Horse is a training tool, not a medical device. It tracks and visualizes
 > your own data and applies sports-science heuristics; it does not diagnose. The readiness gate flags

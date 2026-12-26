@@ -55,7 +55,7 @@ RUN_FAMILY_SQL = "LOWER(sport) LIKE '%run%'"
 # releases and train the athlete to ignore the marker, which is the failure it exists to prevent.
 # Drift is prevented instead by `det/engine-version`, which fails the suite whenever this constant
 # and the newest CHANGELOG heading disagree — so cutting a release without bumping it cannot pass.
-ENGINE_VERSION = "0.103.0"
+ENGINE_VERSION = "1.0.0"
 
 
 def _zones_asof(db, date_iso=None):
@@ -1931,6 +1931,65 @@ def set_week_km_max(text):
 def week_km_max():
     """The athlete's ceiling on km a week, or None."""
     return _WEEK_KM_MAX
+
+
+# §BLOCK — THE BLOCK STEP. Each block of an A-race chain after the first may peak at most this share
+# above the block before it: its weeks are laid under `BLOCK_PEAK_STEP` over the previous block's
+# peak training week (weeks already run count what was run, weeks ahead what is laid; the race never
+# counts). Davis (Marathon Excellence for Everyone) puts a cycle-to-cycle rise in peak mileage at about
+# 10–20 % (+8–15 km a week), with 25–30 % the unsafe end, on tissue timescales of months (tendon) to a
+# year (bone); 0.15 is the middle of the band. It is a load ceiling exactly like the
+# athlete's weekly distance limit (SH-72): the lower of the two holds a week. The first block of a road
+# has no block before it on this road, so no step applies there. Before §BLOCK a fixed weekly limit
+# held every block at the same peak, so a second block could not build on the first.
+BLOCK_PEAK_STEP = 0.15
+
+
+def _phase_segment(key):
+    """§BLOCK — the chain segment a phase key belongs to: `periodize_chain` keys segment 0 bare
+    ("rebase", "base", … "taper") and segment k with the suffix k ("recovery1", "base1", … "taper1")."""
+    tail = ""
+    for ch in reversed(str(key or "")):
+        if not ch.isdigit():
+            break
+        tail = ch + tail
+    return int(tail) if tail else 0
+
+
+def _block_peak_km(db, weeks, today):
+    """§BLOCK — a block's peak training week: weeks fully run read the activity log (their km less the
+    races run in them), every other week its laid training km (`_week_km`). None when nothing is known."""
+    from datetime import timedelta
+    best = None
+    for w in weeks or []:
+        km = None
+        ws = w.get("start")
+        if db is not None and ws:
+            try:
+                wd = _date(ws)
+            except (TypeError, ValueError):
+                wd = None
+            if wd is not None and wd + timedelta(days=6) < today:
+                try:
+                    _, run_km = _current_week_actuals(db, wd)
+                    km = max(0.0, run_km - _week_race_km_run(db, wd, wd + timedelta(days=6), today_run=True))
+                except sqlite3.OperationalError:
+                    km = None
+        if km is None:
+            km = _week_km(w.get("sessions") or [])
+        if km and (best is None or km > best):
+            best = km
+    return best
+
+
+def _week_km_ceiling(block_cap):
+    """§BLOCK — (ceiling, axis) for one week: the lower of the athlete's weekly limit and the block step.
+    The axis names the one that holds, so the limits card says which it was; (None, "week_km") when neither
+    is set, which is every plan before §BLOCK without a weekly limit."""
+    user = week_km_max()
+    if block_cap is None or (user is not None and user <= block_cap):
+        return user, "week_km"
+    return block_cap, "block_km"
 
 
 def _week_km(sess, skip=()):
@@ -6253,7 +6312,8 @@ RETIRE_AUTO_BIAS = 0.20      # §C (decision (b)) — … with a median under-pr
 BAR_DIVERGE_TOL = 0.10  # §P2 (0.59.0) — sheet ÷ intent bar beyond this on a LIVE non-race week is labelled; measured 0.92–1.00 (proposal §11)
 LIMITS_LAID_TOL = 0.15  # km — the sheet rounds a capped bout to 0.1 km AFTER the cap; within this it still reads "within"
 LIMITS_BASIS = {"acwr": "L", "long_step": "L", "long_max": "L", "eq_week": "A", "eq_session": "S", "tissue": "L",
-                "chronic": "L", "week_km": "U"}   # SH-72 — U: the athlete's own setting
+                "chronic": "L", "week_km": "U",   # SH-72 — U: the athlete's own setting
+                "block_km": "L"}                  # §BLOCK — Davis's cycle-to-cycle step
 
 
 def _retire_mode(db):
@@ -6420,7 +6480,8 @@ def _week_limits(*, assertive, eff_cap, acwr_laid, clipped, long_cap, long_laid,
                  eq_week_cap, eq_week_laid, eq_week_bound, eq_sess_cap, eq_sess_laid,
                  streak, streak_bound, ramp_cap, ctl_gain, race_week=False, streak_exempt=None,
                  long_max=None, ctl_gain_laid=None, ctl_gain_pre_race=None, week_km_cap=None,
-                 week_km_laid=None, week_km_bound=False, week_km_carved=False):
+                 week_km_laid=None, week_km_bound=False, week_km_carved=False, week_km_axis="week_km",
+                 block_km_ref=None):
     def axis(name, ceiling, laid, bound, unit):
         if ceiling is None or laid is None:
             return None
@@ -6436,14 +6497,17 @@ def _week_limits(*, assertive, eff_cap, acwr_laid, clipped, long_cap, long_laid,
     # It holds the week when the lay could not grow without crossing it (`week_km_bound`, read by the
     # caller on its own lay) or sits at it; a week run past it reads as over (the card's generic
     # `ran over`), since nothing takes back km already run.
-    _km_ax = axis("week_km", week_km_cap, week_km_laid,
+    # §BLOCK — the same ceiling, published under `block_km` when the block step is the lower of the two
+    _km_ax = axis(week_km_axis, week_km_cap, week_km_laid,
                   week_km_cap is not None and week_km_laid is not None
                   and week_km_laid <= week_km_cap + LIMITS_LAID_TOL
                   and (bool(week_km_bound) or week_km_laid >= week_km_cap - LIMITS_LAID_TOL), "km")
     if _km_ax:
         if _km_ax["binds"] and week_km_carved and week_km_laid < week_km_cap - LIMITS_LAID_TOL:
             _km_ax["carved"] = True   # held, and under it by a threshold run's km saving (the card says so)
-        out["week_km"] = _km_ax
+        if week_km_axis == "block_km":
+            _km_ax.update(ref=round(block_km_ref, 1) if block_km_ref is not None else None, step=BLOCK_PEAK_STEP)
+        out[week_km_axis] = _km_ax
     if assertive:
         for name, ceiling, laid, bound, unit in (("long_step", long_cap, long_laid, long_bound, "km"),
                                                  ("eq_week", eq_week_cap, eq_week_laid, eq_week_bound, "eq-km"),
@@ -6484,7 +6548,7 @@ def _week_limits(*, assertive, eff_cap, acwr_laid, clipped, long_cap, long_laid,
     # week's size is still set by whichever governor names it here (the card reads `binding` as "the
     # limit that sized the week"). Its own axis carries `binds`, and the card names the hold there.
     # SH-72 — the athlete's own limit first: when it holds the week, it is the limit that sized it
-    bound = [k for k in ("week_km", "long_step", "eq_week", "acwr", "tissue", "chronic")
+    bound = [k for k in ("week_km", "block_km", "long_step", "eq_week", "acwr", "tissue", "chronic")
              if k in out and out[k].get("binds")]
     if bound:
         out["binding"] = bound[0]
@@ -6552,7 +6616,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                    consec_hard=0, last_nondown=None, soft_ctl_floor=None, recent_longs=None,
                    recent_eq=None, week_actual_long=None, week_actual_eq=None, week_actual_seq=None, blocked=None,
                    recent_session_eq=None, today_trimp=None, today_run=None, pinned_past=None, prev_tail=0,
-                   race=None, day_series=None, week_race_km=None):
+                   race=None, day_series=None, week_race_km=None, block_km_cap=None, block_km_ref=None):
     """Phase-agnostic week-by-week generator (§6f) — the engine's core build machinery, shared by
     the re-base and (next) the Base/Build/Peak/Taper phases. Grows load across `shape`'s weeks,
     bounding each week's *ramp* so projected end-of-week ACWR stays under the soft cap, and carries
@@ -6650,7 +6714,9 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
         wk_start_d = block_start + timedelta(weeks=wk["wk"] - 1)
         wk_start = wk_start_d.isoformat()
         intent_trimp = wk["km"] * TRIMP_PER_KM            # easy-equivalent volume intent, in TRIMP
-        _km_cap = week_km_max()                            # SH-72 — the athlete's weekly distance limit
+        # SH-72 — the athlete's weekly distance limit; §BLOCK — or the block step, whichever is lower
+        # (`block_km_cap` None ⇒ the athlete's limit alone, byte-identical)
+        _km_cap, _km_axis = _week_km_ceiling(block_km_cap)
         _km_skip = _week_km_skip(race, wk_start_d) if _km_cap is not None else frozenset()   # …races excluded
         # §AV — away days inside this week's window re-lay the run-day slots (and may SHED runs when
         # nothing legal remains). `blocked` is a set of ISO dates from the availability table; None/
@@ -7630,6 +7696,7 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
                     or _km_week_now >= _km_cap - 0.5)),
                 week_km_carved=any(x.get("rot") is not None for x in sessions),
                 week_km_laid=(None if _km_cap is None else _km_week_now),
+                week_km_axis=_km_axis, block_km_ref=block_km_ref,   # §BLOCK
                 long_max=(_long_max_read(sessions, fresh=[x for x in sessions if x["date"] not in from_history], wk=wk)
                           if long_km_cap else None))
             # §CARD3 — the as-laid prescription count, stamped BEFORE §CARD2 rewrites `runs` to
@@ -8174,7 +8241,8 @@ def generate_block(shape, block_start, ctl0, atl0, easy_pace_sec, adjust=None, z
             week_km_cap=_km_cap,
             week_km_bound=bool(_km_held and _week_km(sessions, _km_skip) >= _km_lay_km - 0.05),
             week_km_carved=any(x.get("rot") is not None for x in sessions),
-            week_km_laid=(round(_week_km(sessions), 1) if _km_cap is not None else None))
+            week_km_laid=(round(_week_km(sessions), 1) if _km_cap is not None else None),
+            week_km_axis=_km_axis, block_km_ref=block_km_ref)   # §BLOCK
         if av_dates:                                 # §AV — laid around away days (PRIVATE-only field;
             week["av_dates"] = av_dates              # the public plan view strips it)
             if av_shed:
@@ -9231,11 +9299,32 @@ def _same_race(a, b):
         return False
 
 
+def _plan_goal_view(p, goal):
+    """§CHAIN3 — the feasibility-like dict plan `p` carries for `goal` (a race dict: label/date/
+    type): the plan's own objective's feasibility when `goal` IS that objective (unchanged from
+    before §CHAIN3 — the headline race, on the plan's own `feasibility`), or, when `goal` is an
+    EARLIER leg riding that plan's own chain (a plan headlining race 2 still built race 1's own
+    segment), that leg's own per-race numbers off the chain entry (§CHAIN3's `finish_time`/
+    `proj_ctl`/`feasibility` on a multi-A build). None when this plan says nothing about that race
+    at all — the caller (the outcome series, the §FT4 ledger) skips it, same as a missing verdict
+    always has."""
+    if not goal:
+        return None
+    if _same_race(p.get("objective") or {}, goal):
+        return p.get("feasibility") or {}
+    for c in (p.get("chain") or []):
+        if _same_race(c, goal):
+            return {"projected_ctl": c.get("proj_ctl"), "verdict": c.get("feasibility"),
+                    "finish_time": c.get("finish_time")}
+    return None
+
+
 def _ft_prediction_score(db, race_date_iso, race_type, actual_s, race_label=None):
     """§FT4 — settle the LAST pre-race prediction for this race against the clock. Finds the most
-    recent saved plan generated strictly before race day whose ANCHOR is this race (`_same_race` —
-    the founding-road matching rule, so a race that MOVED still settles against the predictions made
-    for it) and carries a finish_time, then scores it: P50 log error always; when the plan carried a
+    recent saved plan generated strictly before race day that carries a finish_time for this race,
+    as its own objective or as an earlier leg of its chain (`_plan_goal_view`, on `_same_race`, so a
+    race that MOVED still settles against the predictions made for it), then scores it: P50 log error
+    always; when the plan carried a
     §FT3 band, also in_band + the Gaussian log score (a PROPER score — an over-tight band is punished
     exactly like an over-wide one, so the band can't cheat its way to looking calibrated). None when
     no scorable plan exists."""
@@ -9248,9 +9337,8 @@ def _ft_prediction_score(db, race_date_iso, race_type, actual_s, race_label=None
             p = json.loads(r["plan"])
         except (ValueError, TypeError):
             continue
-        o = p.get("objective") or {}
-        ft = (p.get("feasibility") or {}).get("finish_time") or {}
-        if not _same_race(o, race) or not ft.get("seconds"):
+        ft = (_plan_goal_view(p, race) or {}).get("finish_time") or {}
+        if not ft.get("seconds"):
             continue
         out = score_finish(ft, actual_s)      # §TR owns the maths — one scorer, two callers
         if out:
@@ -9525,7 +9613,8 @@ def _split_freeze(shape, phase_start, gen_seed, easy_pace_sec, adjust, zones, pr
                   week_actuals=None, regime="caution", ride_cap=ACWR_SOFT,
                   consec_hard=0, last_nondown=None, soft_ctl_floor=None, recent_longs=None,
                   recent_eq=None, db=None, pace_zones=None, blocked=None, recent_session_eq=None,
-                  today_trimp=None, today_run=None, prev_tail=0, race=None, day_series=None):
+                  today_trimp=None, today_run=None, prev_tail=0, race=None, day_series=None,
+                  block_km_cap=None, block_km_ref=None):
     """§6f Step E (continuity) — generate one phase block with the past FROZEN. A week whose 7-day
     window has fully elapsed (end < today) is carried **verbatim** from `prior_by_start` (matched on
     start date), so a mid-block regeneration never rewrites weeks already lived. Today-onward weeks
@@ -9598,7 +9687,8 @@ def _split_freeze(shape, phase_start, gen_seed, easy_pace_sec, adjust, zones, pr
                                         soft_ctl_floor=soft_ctl_floor, recent_longs=recent_longs,
                                         recent_eq=recent_eq, blocked=blocked,
                                         recent_session_eq=recent_session_eq, prev_tail=prev_tail,
-                                        race=race)   # §RACE
+                                        race=race,   # §RACE
+                                        block_km_cap=block_km_cap, block_km_ref=block_km_ref)   # §BLOCK
         backfilled = [{**w, "elapsed": True, "frozen": False} for w in mweeks]
         end_ctl, end_atl, generated_any = mbound["end_ctl"], mbound["end_atl"], True
         consec_hard, last_nondown = mbound["consec_hard"], mbound["last_nondown"]
@@ -9664,7 +9754,7 @@ def _split_freeze(shape, phase_start, gen_seed, easy_pace_sec, adjust, zones, pr
                 if (ws_d < today <= ws_d + timedelta(days=6)
                         or (ws_d == today and (today_trimp or today_run))):
                     wal, wae, was = _actual_week_caps(db, ws_d.isoformat(), today.isoformat(), pace_zones)
-                    if week_km_max() is not None:            # SH-72 — only the weekly limit reads it
+                    if week_km_max() is not None or block_km_cap is not None:   # SH-72/§BLOCK — only a km limit reads it
                         wrk = _week_race_km_run(db, ws_d, today, bool(today_run))
                     # §PAST — the same window, read off PLAN HISTORY: what each already-lived day of
                     # this week was actually prescribed. `ws_d < today` is exactly the elapsed-days
@@ -9693,7 +9783,9 @@ def _split_freeze(shape, phase_start, gen_seed, easy_pace_sec, adjust, zones, pr
                                         prev_tail=prev_tail,                         # §REST — seam into wk 1
                                         race=race,                                   # §RACE — race day
                                         day_series=day_series,                       # §WKMEAN — lived days
-                                        week_race_km=wrk)                            # SH-72 — races run
+                                        week_race_km=wrk,                            # SH-72 — races run
+                                        block_km_cap=block_km_cap,                   # §BLOCK — the block step
+                                        block_km_ref=block_km_ref)
         fresh = [{**w, "elapsed": False, "frozen": False} for w in fweeks]
         end_ctl, end_atl, generated_any = fbound["end_ctl"], fbound["end_atl"], True
         consec_hard, last_nondown = fbound["consec_hard"], fbound["last_nondown"]
@@ -9889,6 +9981,25 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
     objs = [dict(r) for r in db.execute(
         "SELECT * FROM objectives WHERE status='upcoming' ORDER BY date").fetchall()]
     chain, tune_ups = select_chain(objs, today)   # §6q — full A-race chain toward the FINAL peak
+    # §ROAD — the calendar is laid from the ROAD's chain: the A-races still ahead plus those already
+    # run since the anchor. `select_chain` sees today onward only, so the day after the first race of a
+    # chain it dropped out while `_rebase_start` kept the anchor for the races still ahead: the next
+    # race was then periodized over the whole runway from the anchor, the lived weeks were filed under
+    # its phases by date (one long "Base" holding the first race's base, build and peak), and the
+    # recovery after the race just run was never laid (two days after a marathon: intervals, and a
+    # long run with marathon-pace work that Sunday). A race run on this road keeps its segment, so the
+    # phases stay where they were lived and the recovery follows it. `chain` stays the races ahead:
+    # every surface (race tiles, feasibility, weeks away) reads that one.
+    road = chain
+    if chain and chain[0].get("priority") == "A":
+        lived = [dict(r) for r in db.execute(
+            "SELECT * FROM objectives WHERE status='done' AND priority='A' AND date >= ? AND date <= ? "
+            "ORDER BY date", (block_start.isoformat(), today.isoformat())).fetchall()]
+        # an A-race of the last few days not yet settled by `resolve_passed_races` is still 'upcoming'
+        # and dated before today: `select_chain` from the anchor picks it up from `objs` as it is.
+        # Read from the earlier of the two, so the road always holds every race of `chain`.
+        road = select_chain(lived + objs, min(block_start, today))[0]
+    n_lived = len(road) - len(chain)   # the chain's races ahead are the road's last len(chain)
     # §ROT — races of the last 3 days, whatever their status now. `select_chain` sees today onward only,
     # and the threshold run keeps the two days AFTER a race clear as well as its run-up: with a 10k on a
     # Wednesday, Thursday morning's regeneration no longer saw the race and carved the run the day after
@@ -9933,12 +10044,13 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
     # natural_len. The clamped length threads through to periodize_chain (rebase_weeks=rebase_weeks_n),
     # so the phase list and the actually-generated re-base block agree.
     rebase_eff = natural_len
-    if chain:
+    if road:
         # §PER1 — clamp in the SAME block_start-anchored, race-week-inclusive units periodize_chain
         # now uses (`_plan_span`), so the clamped re-base and the periodized phase list agree and the
         # taper bottom lands ON race week (not the old today-floored count that ended ~1–2 wk short).
-        total0 = _plan_span(block_start, chain[0]["date"])
-        taper0 = _seg_taper(total0, _full_peak(chain[0]["role"]))
+        # §ROAD — the road's first race, as periodize_chain is given it below.
+        total0 = _plan_span(block_start, road[0]["date"])
+        taper0 = _seg_taper(total0, _full_peak(road[0]["role"]))
         rebase_eff = min(natural_len, max(0, total0 - taper0))
     if regime == "assertive":
         rebase_eff = 0          # §PRO3 — skip the medical-confirmation re-base once cleared
@@ -9987,7 +10099,7 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
     # re-base is always caution, so it never receives it.
     soft_floor = ACWR_SOFT_CTL_FLOOR if regime == "assertive" else None
     def _gen_phase(key, phase_start, shape_, zones_, regime_="caution", ride_cap_=ACWR_SOFT,
-                   soft_floor_=None, race_=None):
+                   soft_floor_=None, race_=None, block_km_=None):
         seed = (live["ctl"], live["atl"])
         weeks_, ec, ea, gen, ch, ln, rl, req, rsq, pt = _split_freeze(shape_, phase_start, seed, zones["easy_top"],
                                                              adj_dir, zones_, prior_all, today, week_actuals,
@@ -10004,7 +10116,9 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
                                                              blocked=av_blocked,       # §AV — away days
                                                              prev_tail=live["prev_tail"],   # §REST
                                                              race=race_,                    # §RACE
-                                                             day_series=day_series)         # §WKMEAN
+                                                             day_series=day_series,         # §WKMEAN
+                                                             block_km_cap=(block_km_ or (None, None))[0],   # §BLOCK
+                                                             block_km_ref=(block_km_ or (None, None))[1])
         if gen:
             live["ctl"], live["atl"], live["started"] = ec, ea, True
         live["consec_hard"], live["last_nondown"] = ch, ln   # §PRO6 carry across phases
@@ -10074,11 +10188,11 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
         # The re-base clamp above stays on the automatic taper: the choice moves weeks between the
         # Peak and the Taper only, so it can never change what the runway leaves the re-base.
         taper_pref = _parse_taper_weeks(_resolve_setting(db, SETTINGS_BY_KEY["taper_weeks"])[0])
-        phases, total_weeks = periodize_chain(today, chain, rebase_weeks=rebase_weeks_n,
+        phases, total_weeks = periodize_chain(today, road, rebase_weeks=rebase_weeks_n,   # §ROAD
                                               block_start=block_start, taper_pref=taper_pref)
         _kept = _taper_kept(prior_plan, phases, today)   # a taper already under way keeps its split
         if _kept:
-            phases, total_weeks = periodize_chain(today, chain, rebase_weeks=rebase_weeks_n, block_start=block_start,
+            phases, total_weeks = periodize_chain(today, road, rebase_weeks=rebase_weeks_n, block_start=block_start,
                                                   taper_pref=taper_pref, taper_keep=_kept)
         plan["mode"] = "race"
         plan["objective"] = {"label": anchor["label"], "date": anchor["date"],
@@ -10108,6 +10222,9 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
         pre_taper_km = cur_km   # §CHAIN2 — the last building/peak block's chained volume, held across
         #                          a taper (and then a recovery) so recovery_shape's fractions key off
         #                          the PRE-taper peak, never the taper's own shrunk cur_km
+        # §BLOCK — each chain segment's peak training week as laid or run, so the segment after it is
+        # laid under BLOCK_PEAK_STEP over it. The re-base belongs to segment 0.
+        seg_peak = {0: _block_peak_km(db, rb["weeks"], today) or 0.0}
         for _pi, ph in enumerate(phases):
             kind, key, n_wk = ph["kind"], ph["key"], ph["weeks"]
             if kind == "rebase" or n_wk <= 0:
@@ -10198,9 +10315,16 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
                                  tune_up=True)
                 if _ts:
                     _tus.append(_ts)
+            _seg = _phase_segment(key)
+            _prev_peak = seg_peak.get(_seg - 1) if _seg >= 1 else None
             block, end_ctl = _gen_phase(key, cur_start, sh, zones, regime, ride_cap, soft_floor,
-                                        race_=(([_race] if _race else []) + _tus + _recent_races) or None)
+                                        race_=(([_race] if _race else []) + _tus + _recent_races) or None,
+                                        block_km_=((_prev_peak * (1 + BLOCK_PEAK_STEP), _prev_peak)
+                                                   if _prev_peak else None))   # §BLOCK
             plan[key] = block
+            _pk = _block_peak_km(db, block["weeks"], today)
+            if _pk:
+                seg_peak[_seg] = max(seg_peak.get(_seg, 0.0), _pk)
             cur_start = cur_start + timedelta(weeks=n_wk)
             # §PRO4 — chain the next phase off the volume this phase actually REACHED. In caution that's
             # the shape's intent_km (the fixed ramp it followed); in ASSERTIVE the weeks rode the ceiling
@@ -10266,9 +10390,10 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
         plan["feasibility"] = _ft_for(anchor, peak_ctl, total_weeks)
         # §6q/§PRO7b — annotate each chain race with its own projected race fitness (the PEAK CTL carried
         # into that race's taper). Map by the segment's taper KEY (chain index i → "taper"/"taper{i}"),
-        # not the human label, since two races can share a label.
+        # not the human label, since two races can share a label. §ROAD — the keys count the road's
+        # races, so a race already run on this road shifts the races ahead by `n_lived`.
         for i, c in enumerate(plan["chain"]):
-            tk = "taper" if i == 0 else f"taper{i}"
+            tk = "taper" if i + n_lived == 0 else f"taper{i + n_lived}"
             if tk in race_proj:
                 c["proj_ctl"] = round(race_proj[tk], 1)
                 # #2 — a per-race feasibility verdict on each chain segment, so a multi-A build surfaces
@@ -10287,7 +10412,7 @@ def _generate_plan_pass(db, force_regime=None, today=None, permission=None):
         # Monday-week (the race-week-inclusive span means the final taper week now spans race day; we
         # don't prescribe training in the days between the race and that Sunday). Display-only: the CTL
         # projection already ran during generation, so trimming these tail sessions doesn't re-seed it.
-        _trim_post_race(plan, chain, block_start)
+        _trim_post_race(plan, road, block_start)   # §ROAD — a lived race's week stays trimmed too
     else:  # §6b maintenance fallback — no objective: hold fitness, ACWR centred, no taper
         plan["mode"] = "maintenance"
         plan["objective"] = None

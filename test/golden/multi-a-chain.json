@@ -869,6 +869,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 21.3,
+            "laid": 71.5,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -1023,6 +1033,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 17.4,
+            "laid": 75.4,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -1177,6 +1197,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 15.8,
+            "laid": 77.0,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -1563,6 +1593,16 @@
             "unit": "ratio"
           },
           "binding": "acwr",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 29.3,
+            "laid": 63.5,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": false,
@@ -3060,6 +3100,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 15.1,
+            "laid": 77.7,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -3471,6 +3521,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 10.3,
+            "laid": 82.5,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -3841,6 +3901,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 8.3,
+            "laid": 84.5,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -4875,6 +4945,16 @@
             "unit": "ratio"
           },
           "binding": "chronic",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 3.6,
+            "laid": 89.2,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": true,
@@ -5367,6 +5447,16 @@
             "unit": "ratio"
           },
           "binding": "acwr",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 57.7,
+            "laid": 35.1,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": false,
@@ -5510,6 +5600,16 @@
             "unit": "ratio"
           },
           "binding": "acwr",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 38.9,
+            "laid": 53.9,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": false,
@@ -6137,6 +6237,16 @@
             "unit": "ratio"
           },
           "binding": "acwr",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 26.6,
+            "laid": 66.2,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": false,
@@ -6458,6 +6568,16 @@
             "unit": "ratio"
           },
           "binding": "eq_session",
+          "block_km": {
+            "basis": "L",
+            "binds": false,
+            "ceiling": 92.8,
+            "headroom": 56.8,
+            "laid": 36.0,
+            "ref": 80.7,
+            "step": 0.15,
+            "unit": "km"
+          },
           "chronic": {
             "basis": "L",
             "binds": false,

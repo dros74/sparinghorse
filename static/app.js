@@ -1676,9 +1676,13 @@ function refreshFirstRun(){
     // The race form lives in the races drawer (#racesDrawer) inside #plan's objManager, which only
     // renders once a plan exists. On a fresh instance (history pulled, no plan yet) generate one
     // first so the form is there to focus; then open the drawer so the form is VISIBLE to focus.
+    // A first plan can take several seconds on a small box, so the wait is 30 s, not the length of a click.
+    // A saved plan still loading is waited for, not generated again: the second redraw would take the form.
     let inp=$("#ao_label");
-    if(!inp){ const gen=$("#planBtn"); if(gen) gen.click();
-      for(let i=0; i<20 && !inp; i++){ await new Promise(r=>setTimeout(r,150)); inp=$("#ao_label"); } }
+    const wait=async more=>{ for(let i=0; i<200 && !inp && more(); i++){
+      await new Promise(r=>setTimeout(r,150)); inp=$("#ao_label"); } };
+    await wait(()=>!PLAN_READ);
+    if(!inp){ const gen=$("#planBtn"); if(gen) gen.click(); await wait(()=>true); }
     if(!RACES_OPEN){ const rbtn=$("#racesBtn"); if(rbtn) rbtn.click(); }
     if(inp){ scrollToEl(inp, "center"); inp.focus(); }
   });
@@ -2224,7 +2228,7 @@ const weekDates = mon => { const d=new Date(mon+"T00:00:00Z"), out=[];
 // week was laid at, and which one HELD the week. `basis` says where the ceiling comes from
 // (L literature · A fitted · S structural). SH-86 turns each row into the reason and the source:
 // a plain sentence about THIS week, and on click the named study or guideline behind the number.
-const LIMIT_NAMES={week_km:"your weekly limit",acwr:"load ratio",long_step:"long-run step",long_max:"long-run limit",eq_week:"impact load, week",eq_session:"impact load, single run",tissue:"weeks near the ceiling",chronic:"fitness gain per week"};
+const LIMIT_NAMES={week_km:"your weekly limit",block_km:"the block step",acwr:"load ratio",long_step:"long-run step",long_max:"long-run limit",eq_week:"impact load, week",eq_session:"impact load, single run",tissue:"weeks near the ceiling",chronic:"fitness gain per week"};
 const BASIS={
   L:{label:"Literature", desc:"Literature: published science or an established coaching convention."},
   A:{label:"Fitted to one runner", desc:"Fitted: measured on the history of the athlete this engine was calibrated on. If that is not you, treat the number as a starting point."},
@@ -2242,6 +2246,13 @@ const PLAN_SOURCES={
     refs:[{cite:"Your own setting.", finding:"The app never chooses this number. Left empty, there is no limit and the other limits decide."}],
     use:"A ceiling like the others: each week is laid at the most load that fits under it and under every other limit. It only ever lowers a week. A week is sized before its threshold run is carved in, and a faster run carries the same load in fewer kilometres, so such a week can sit a little under the limit.",
     caveat:""},
+  block_km:{title:"Block step", basis:"L",
+    what:"How far the peak weeks of one block may rise over the block before it, when several A-races are chained.",
+    rule:"No week of a block is laid longer than 15 % over the biggest training week of the block before it. Weeks already run count what you ran; weeks ahead count what is laid. A race does not count.",
+    refs:[{cite:"Davis J. Marathon Excellence for Everyone. 2025.", finding:"From one marathon cycle to the next, raise the peak week by about 10 to 20 % (8 to 15 km); around 25 to 30 % is too big a step. Tendons take months and bone up to a year to adapt to a new load."},
+          {cite:"Frandsen et al. How much running is too much? British Journal of Sports Medicine, 2025. 5,205 runners.", finding:"Week-to-week changes in weekly distance were not linked to injury; a single run longer than the longest of the last 30 days was. The long-run step covers that; this one paces the block's volume."}],
+    use:"A ceiling like the others, and the middle of the published band: each week is laid at the most load that fits under it and under every other limit. The first block of the plan has no block before it, so the step starts with the second. When your weekly limit in Settings is lower, that one holds instead. Once a block is run, the next one's step is read again from the weeks as run.",
+    caveat:"The step is a coaching rule drawn from tissue timescales, not a trial: no study compares peak steps between marathon cycles directly."},
   chronic:{title:"Fitness gain per week", basis:"L",
     what:"How much fitness may rise in one week. Fitness here is CTL: the average training load of the last 42 days.",
     rule:"At most +5 CTL points a week.",
@@ -2328,7 +2339,7 @@ function longMaxTip(w){
     +" The rest of the week's volume is on the easy runs; weekly load unchanged.";
 }
 // one-line credit per limit, for the tile (SH-86)
-const SOURCE_SHORT={week_km:"your setting", chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"app convention (3:1 coaching practice)"};
+const SOURCE_SHORT={week_km:"your setting", block_km:"Davis, Marathon Excellence for Everyone", chronic:"Friel; Couzens (ramp-rate guidance)", acwr:"Gabbett 2016 (contested)", long_step:"Frandsen et al. 2025, 5,200 runners", long_max:"Fokkema 2020; Knopp 2024; Daniels", eq_week:"Davis; fitted", eq_session:"the weekly impact-load step", tissue:"app convention (3:1 coaching practice)"};
 // the source panel for one limit (SH-86): every text escaped; an unknown key is no panel.
 // SH-86c — in three parts (top / left / right) so a panel can lay the sections in two columns
 // (.srccols): the week line, the what and the rule on the left; the named sources, the use, the
@@ -2379,6 +2390,16 @@ function limitSentence(k, ax, w, L){
         +(ax.carved?" Its threshold run carries the same load in fewer kilometres, so the week sits a little under it.":"");
     return `${laid} of training; your limit is ${lim}.`;
   }
+  if(k==="block_km"){
+    const lim=`${v(ax.ceiling)} ${limU(ax.unit)}`, laid=`${v(ax.laid)} ${limU(ax.unit)}`;
+    const step=`${Math.round((ax.step||0)*100)} % over the previous block's biggest week${ax.ref!=null?` (${v(ax.ref)} ${limU(ax.unit)})`:""}`;
+    if(ax.laid>ax.ceiling+0.15)
+      return `${laid} this week, past the block step of ${lim}: the runs already done went over it, so nothing more is laid this week.`;
+    if(L.binding===k)
+      return `${laid} of training, held by the block step: ${lim}, ${step}.${sized}`
+        +(ax.carved?" Its threshold run carries the same load in fewer kilometres, so the week sits a little under it.":"");
+    return `${laid} of training; the block step allows ${lim}, ${step}.`;
+  }
   if(k==="acwr")
     return `This week's load is ${v(ax.laid,2)}× the base on the shape-neutral reading; the plan sizes it at or under ${v(ax.ceiling,2)}.${sized}`;
   if(k==="long_step"){
@@ -2416,7 +2437,7 @@ function limitSentence(k, ax, w, L){
 const limSrc=el=>{ const g=el&&el.closest(".limrow"); return g?g.querySelector(".limsrc"):null; };
 function limitsHtml(L, w, every){
   if(!L) return "";
-  const order=["week_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>L[k]);
+  const order=["week_km","block_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>L[k]);
   if(!order.length) return "";
   order.sort((a,b)=>(a===L.binding?0:1)-(b===L.binding?0:1));   // the one that held the week first
   // The plan tile already lists every limit as a one-line bar, so the pane opens on the limit that
@@ -3077,7 +3098,7 @@ function renderPlan(p){
 
   // — tile 2: what holds this week (the binding limit, then the rest compact) —
   const LW=curIt&&curIt.w.limits;
-  const limOrder=["week_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>LW&&LW[k]);
+  const limOrder=["week_km","block_km","chronic","acwr","long_step","long_max","eq_week","eq_session","tissue"].filter(k=>LW&&LW[k]);
   const limVal=(k,ax)=>k==="tissue"?`${ax.streak} of ${ax.limit} weeks`
     :k==="chronic"?`${ax.laid>=0?"+":""}${Number(ax.laid).toFixed(1)} of ${ax.ceiling>=0?"+":""}${Number(ax.ceiling).toFixed(1)} CTL`
     :`${limV(ax.laid,ax.unit)} of ${limV(ax.ceiling,ax.unit)} ${limU(ax.unit)}`;
@@ -3412,7 +3433,8 @@ async function refreshPlan(p){
   renderPlan(p || await getJSON("/api/plan"));
   loadDrift();   // the plan (or its history) may have moved — refresh the drift view
 }
-async function loadPlan(){ try{ await refreshPlan(); }catch(e){ tileFail($("#plan"), "Training plan", loadPlan, e);
+let PLAN_READ=false;   // the first read of the saved plan has ended, whatever it found (the first-run race button waits on it)
+async function loadPlan(){ try{ await refreshPlan(); PLAN_READ=true; }catch(e){ PLAN_READ=true; tileFail($("#plan"), "Training plan", loadPlan, e);
   // refreshPlan() is what normally fires loadDrift(), so a failed plan load would leave #drift parked on
   // "Loading…" for the life of the page. Terminate it HERE rather than also calling loadDrift() at boot:
   // that fired a second /api/plandrift on every healthy load (the plan's heaviest read, twice per page).
@@ -4790,7 +4812,7 @@ function buildRail(){
   nav.addEventListener("click", e=>{ const l=e.target.closest("a[data-sec]"); if(!l) return; e.preventDefault();
     const s=$("#"+l.dataset.sec); if(!s) return; if(s.tagName==="DETAILS") s.open=true;
     const reduce=window.matchMedia&&matchMedia("(prefers-reduced-motion: reduce)").matches;
-    pinned=l; mark(l); clearTimeout(pinT); pinT=setTimeout(()=>{ pinned=null; }, 1200);   // fallback where scrollend never fires
+    pinned=l; mark(l); hold();
     s.scrollIntoView({behavior:reduce?"auto":"smooth", block:"start"}); });
   // SH-140 — the control circle follows the section in view: the last section, in page order, whose
   // top has passed a line just under the top bar; at the foot of the page, the last one on screen
@@ -4799,6 +4821,9 @@ function buildRail(){
   const links=[...nav.querySelectorAll("a[data-sec]")];
   let pinned=null, pinT=0;
   const unpin=()=>{ pinned=null; clearTimeout(pinT); };
+  // the fallback where scrollend never fires: 1.2 s after the page last moved, not after the click (a
+  // smooth scroll down a long page runs past that, and the spy took the mark over before it ended)
+  const hold=()=>{ clearTimeout(pinT); pinT=setTimeout(unpin, 1200); };
   ["wheel","touchstart","keydown"].forEach(t=>window.addEventListener(t, unpin, {passive:true}));
   window.addEventListener("scrollend", ()=>{ if(pinned) unpin(); });
   function mark(l){ links.forEach(x=>{ const on=x===l; x.classList.toggle("on", on);
@@ -4812,7 +4837,7 @@ function buildRail(){
       if(top<=120 || (atEnd && top<window.innerHeight)) cur=it; }
     if(!cur) cur=items[0];
     mark(links.find(x=>x.dataset.sec===cur.id)); }
-  window.addEventListener("scroll", ()=>{ if(!spyQ){ spyQ=true; requestAnimationFrame(spy); } }, {passive:true});
+  window.addEventListener("scroll", ()=>{ if(pinned) hold(); if(!spyQ){ spyQ=true; requestAnimationFrame(spy); } }, {passive:true});
   requestAnimationFrame(spy);
   const main=document.querySelector("main.wrap"); if(main) main.prepend(nav);
 }

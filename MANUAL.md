@@ -242,6 +242,18 @@ left before the next taper: with at least eight weeks free, the engine builds a 
 Base → Build → Peak cycle toward the next race; with less, it falls back to the old short re-build
 bridge straight into a peak and taper.
 
+A race you have run keeps its phases on the road. Once it is behind you, its base, build, peak and taper
+stay on the weeks you ran them, and the recovery after it starts the next Monday.
+
+Each block after the first builds on the one before it, by a limited step: the **block step**. No
+week of a block is laid more than 15 % over the biggest training week of the block before it. Weeks
+you have run count what you ran; weeks ahead count what is laid; a race never counts. Before the earlier
+race is run, the step reads that block's planned peak. Once you have run it, the step reads the weeks
+as you ran them. 15 % is the middle of the 10–20 % rise from one marathon cycle to the next that
+John Davis gives in *Marathon Excellence for Everyone*. The first block of the plan has no block before
+it, so the step starts with the second. When your own weekly limit (Settings, Most km a week) is lower,
+that one holds instead.
+
 The Races tile lists each race with its own projected finish range. By default the objective bar, the
 plan header, the projected finish and the drift view describe the **next race still ahead** — the
 engine's own anchor is the last race in the chain, but the one you are training for comes first.
@@ -464,8 +476,9 @@ sharpening is in the freshness. Shorter races sharpen with a short tempo at thre
 week first. A row has the limit's name, a tag ("holds the week", "ran over" or "exempt in the peak"), a bar
 of what the week laid against the ceiling, a plain sentence with that week's own numbers, and a basis
 badge. The limits are the load ratio, the long-run step, the long-run limit, impact load for the week, impact load for a single
-run, weeks near the ceiling, and fitness gain per week, plus your weekly limit when you have set one (see Settings).
-Your weekly limit is named as holding a week only when it did; it is never shown as the nearest limit. When training already done takes a week past the fitness-gain limit, the row reads "ran over": that limit does not cut the days ahead to take the extra back. If none binds, the card says no limit binds this
+run, weeks near the ceiling, and fitness gain per week, plus your weekly limit when you have set one (see Settings)
+or, in a chain's later blocks, the block step when it is the lower of the two.
+Your weekly limit and the block step are named as holding a week only when they did; it is never shown as the nearest limit. When training already done takes a week past the fitness-gain limit, the row reads "ran over": that limit does not cut the days ahead to take the extra back. If none binds, the card says no limit binds this
 week. The badge says where the ceiling comes from: **Literature** (published science or an established
 coaching convention), **Fitted to one runner** (measured on the calibration athlete's history; a starting
 point for anyone else), **Structural** (a definition or a window, not a safety threshold) or **Your setting** (a
@@ -509,7 +522,7 @@ its own **feasibility verdict** and finish range, so you see where *each* peak l
 single A-race the tile shows that one race.
 
 ### Plan drift / the scorecard
-*The road vs. the road as it stands.* Five charts (distance, effort/TRIMP, CTL, race-outcome, and the
+*The road vs. the road as it stands.* Fitness is compared at the end of yesterday. Five charts (distance, effort/TRIMP, CTL, race-outcome, and the
 **prediction ledger**) compare your **founding road** (the first plan saved for this goal) to where it
 stands now, plus a one-line verdict on three axes: **volume**, **fitness**, and the **race-day
 projection**. On a chain, this view follows whichever race is selected in the Races tile, not always
@@ -531,7 +544,8 @@ is compared from the same plan.
 - For a **multi-A** build the scorecard breaks out **each peak's** founding→now projection and trend, and
   the headline names the **next peak** still ahead.
 - Once a race **passes**, the scorecard stops projecting and **reckons**: the fitness you arrived with
-  vs. what the founding road promised, and your finish vs. your goal (DNF detected). This reckoning is
+  (your CTL the evening before, so the race's own load is not in it) vs. what the founding road had for that
+  evening, and your finish vs. your goal (DNF detected). This reckoning is
   **private-only** (your finish time is more than the public "shape + plan" line shows).
   On a chain with several A races, a race you have just run stays on the card's race switch for 12 weeks,
   its button marked "run". The card opens on it while its recovery lasts, then on the race ahead; a pick you
@@ -541,14 +555,17 @@ is compared from the same plan.
 *How the engine's own forecasts have scored.* The plan drift view above compares the **current** plan
 with reality — but the current plan is replaced every night, so each forecast used to be overwritten
 by its successor before anyone could check it. This panel keeps them: every prediction is scored the
-first time its outcome is knowable, written down, and **never rewritten**.
+first time its outcome is knowable, written down, and **never rewritten** when a result looks better or worse
+later. The one exception is a release that corrects *which plan* a score should have read: those rows are
+settled again once, and the changelog says so.
 
 - **Weekly fitness checkpoints.** For each completed week, the CTL the plan projected for it against
   the CTL you carried, with the *bias* called out separately from the *scatter* — a
   persistent sign (always fitter, always short) is a model error; noise around zero is just weather.
   Only forecasts made at least **28 days** before the week ended are scored: grading the plan that
   was regenerated the night before would be grading hindsight.
-- **Race bands.** Each finished race is scored twice — the **final** pre-race prediction, and the one
+- **Race bands.** Each finished race is scored twice — the **final** pre-race prediction (from the last plan
+  that carried the race, as its goal or on the way to a later one), and the one
   standing **eight weeks out**, which is the horizon at which a marathon forecast is still useful and
   still hard. In the band or not, and by how much.
 - It appears on the **public** box too, with one difference: the public view publishes

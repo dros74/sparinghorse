@@ -26,7 +26,7 @@ const browser = await chromium.launch(process.env.SH_CHROMIUM ? { executablePath
 const page = await browser.newPage({ viewport: { width: 1280, height: 1700 }, bypassCSP: true });
 // 0.57.0 — the analytics sections are <details>, closed on a fresh device. The flows below read and
 // hit-test what is inside them, so every page load starts with them remembered as open.
-await page.addInitScript(() => { try { for (const id of ['sec-shape', 'sec-effort', 'sec-zones', 'sec-ff', 'sec-vol', 'sec-drift', 'sec-track', 'sec-health']) localStorage.setItem('sh-open-' + id, '1'); } catch (e) {} });
+await page.addInitScript(() => { try { for (const id of ['sec-shape', 'sec-effort', 'sec-zones', 'sec-ff', 'sec-vol', 'sec-blocks', 'sec-drift', 'sec-track', 'sec-health']) localStorage.setItem('sh-open-' + id, '1'); } catch (e) {} });
 const errors = [];
 page.on('pageerror', e => errors.push(String(e)));
 
@@ -1229,10 +1229,12 @@ async function runFull() {
     { timeout: 15000 });
   ok('first-run surfaces step ③ when data present but no objective', true);
   // CTA focuses the objective-name input
+  // (the click may have to generate a plan before the form exists: wait for the focus, not for a time)
   await page.locator('#fr_race').click();
-  await page.waitForTimeout(600);
   ok('"Add a race" CTA focuses the objective form',
-     await page.evaluate(() => document.activeElement && document.activeElement.id === 'ao_label'));
+     await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'ao_label',
+                                null, { timeout: 30000 }).then(() => true, () => false));
+  await page.waitForTimeout(600);
   await page.screenshot({ path: `${SHOTS}/03-firstrun-addrace.png`, fullPage: true });
 
   // ── §RB — the explorer wears the dashboard's footer, painted ────────────────
@@ -1284,6 +1286,13 @@ async function runBack() {
   await tapTab('plan');
   const picked = await page.evaluate(() => { const l = document.querySelector('.sline.sclick'); if (!l) return false; l.click(); return true; });
   await page.waitForTimeout(400);
+  // The seed's first run of a week is on Tuesday and it never lays one today, so on a Monday or a Tuesday the
+  // plan's week has no done session to pick. The other five days hold the check.
+  if (!picked && [1, 2].includes(new Date().getDay())) {
+    console.log('      (§BACK run pick not driven: the seed has no run in this week before Wednesday)');
+    await page.setViewportSize({ width: 1280, height: 1700 });
+    return;
+  }
   ok('§BACK the seed has a done session to pick on the Plan tab', picked);
   ok('§BACK the pick is a history entry', await page.evaluate(() => !!(history.state && history.state.act)));
   await tapTab('today');

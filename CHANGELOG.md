@@ -4,11 +4,78 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
-(pre-1.0: the minor version moves for features, the patch version for fixes).
+(the minor version moves for features, the patch version for fixes, the major version when an update needs
+you to do something by hand).
 
-> **Status — the training-plan engine is under heavy, active development.** Its behaviour, levers and
-> outputs may change between releases as the model matures. Versions are checkpoints on a moving
-> target, not a stable API.
+> I'm still working on the engine, so plans can change from one release to the next. Every change is listed here.
+
+## [1.0.0] - 2026-12-26
+
+I trained for a full marathon with the app and finished it, so I'm calling this one 1.0. Plans are made the same
+way as before and you don't need to do anything to update. Most of the fixes are about what the app shows you
+after a race.
+
+### Fixed
+
+- **A race is scored against the last forecast made for it.** When a later A-race joined the plan, the
+  earlier race stopped getting new forecasts in the track record: the scorer read only the race a plan was
+  headed for, not the races on the way. The earlier race was then settled against the last plan made before the
+  later one was added, which can be weeks old by race day. The track record and "How the race went" now use the
+  last plan before race day that carried the race. Races already scored against an older plan are scored again,
+  once, when the app starts.
+- **The fitness you arrived with is read the evening before the race.** The card showed race day's own value,
+  which already holds the load of the race, and held it against the highest fitness the plan expected before the
+  taper. It now holds the evening before the race against what the plan expected for that same evening.
+- **The drift card's fitness line starts where the plan was made.** Adding a race to a chain seals a new
+  founding road that keeps the weeks already run. The card laid the fitness of the day the plan was made on that
+  road's first day, months earlier, so a build a little behind its plan could read far ahead, on the public page
+  too. The line now follows the weeks as they were run up to the day the plan was made, and the plan from there.
+  Both sides are read at the end of yesterday, so a run still to come today does not count against you.
+- **The side rail keeps the section you picked.** With many sections open the page is long enough that the
+  scroll to a section outlasted the mark on its link, and the rail ended on a neighbour. The mark now holds until
+  the page stops moving.
+- **"Add a race" waits for the first plan.** On a new install the button makes a plan first and then opens the
+  race form, and it gave up after 3 seconds. On a small box, where a first plan takes longer, nothing seemed to
+  happen. It now waits up to 30 seconds, and it no longer makes a second plan while a saved one is loading.
+
+## [0.104.1] - 2026-12-13
+
+### Fixed
+
+- **The music page moves on once a race is run.** The page's next run is the earliest session in its list,
+  and the list took every race on the plan whatever its date. Since a race already run keeps its place on
+  the road (0.103.1), the page's next run stayed on that race after it was over, with the coming sessions
+  behind it in the table. The list now takes only the races still ahead, so the next planned session comes
+  first. A race list already built stays on Spotify.
+
+## [0.104.0] - 2026-12-07
+
+### Added
+
+- **The block step: each block of a race chain builds on the one before it.** With two or more A-races
+  chained, no week of a later block is laid more than 15 % over the biggest training week of the block
+  before it. Weeks already run count what was run, weeks ahead what is laid, and a race never counts.
+  Before, the only volume ceiling across blocks was the weekly limit in Settings, the same number for every
+  block, so a second block could not build on the first; with no limit set, the other limits let the first
+  later block jump past the step. 15 % is the middle of the 10–20 % cycle-to-cycle rise in peak mileage
+  in John Davis's *Marathon Excellence for Everyone*. It is a ceiling like the others and only ever lowers a
+  week; the weekly limit in Settings still holds when it is lower. The first block of a plan has no
+  step. The week's limits name it ("the block step", basis Literature) when it holds, with the peak it
+  steps from.
+
+## [0.103.1] - 2026-12-07
+
+### Fixed
+
+- **A race already run keeps its place on the road.** In a chain of two or more A-races, the first plan
+  regenerated after the first race dropped that race from the periodization but kept the road's start for
+  the races still ahead. The next race was then laid over the whole runway. The weeks already run were filed
+  under its phases (its Base holding the first race's base, build and peak), the phase band, the phase-change
+  marks and the today marker on the road moved with them, and no recovery followed the race just run: the
+  week after a marathon was laid as a build week, with intervals and a long run with marathon-pace work. The
+  road now keeps every A-race run since its start, so the lived phases stay where they were run and the
+  recovery after the race comes first. The same road is laid before and after the race is settled as done.
+  The Races tile, the projected finish and the weeks-away count still read only the races ahead.
 
 ## [0.103.0] - 2026-12-01
 
